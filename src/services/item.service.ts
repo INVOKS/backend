@@ -190,23 +190,26 @@ export async function createItem(
   input: CreateItemInput,
   file: Express.Multer.File
 ) {
-  // 1. Verifikasi kategori ada
-  const [category] = await db
-    .select()
-    .from(itemCategories)
-    .where(eq(itemCategories.id, input.categoryId))
-    .limit(1);
+  const tStart = performance.now();
 
-  if (!category) {
+  // 1. Verifikasi kategori & cek bentrok kode inventaris secara paralel sebelum upload
+  const lowerCodes = input.units.map((u: UnitItemInput) => u.inventoryCode.trim().toLowerCase());
+  const [categoryRows, existingUnits] = await Promise.all([
+    db
+      .select({ id: itemCategories.id })
+      .from(itemCategories)
+      .where(eq(itemCategories.id, input.categoryId))
+      .limit(1),
+    db
+      .select({ inventoryCode: itemUnits.inventoryCode })
+      .from(itemUnits)
+      .where(inArray(sql`LOWER(${itemUnits.inventoryCode})`, lowerCodes)),
+  ]);
+  const validateMs = Math.round(performance.now() - tStart);
+
+  if (!categoryRows[0]) {
     throw new AppError(404, "Kategori barang tidak ditemukan");
   }
-
-  // 2. Cek bentrok kode inventaris sebelum upload
-  const lowerCodes = input.units.map((u: UnitItemInput) => u.inventoryCode.trim().toLowerCase());
-  const existingUnits = await db
-    .select({ inventoryCode: itemUnits.inventoryCode })
-    .from(itemUnits)
-    .where(inArray(sql`LOWER(${itemUnits.inventoryCode})`, lowerCodes));
 
   if (existingUnits.length > 0) {
     const conflicts = existingUnits.map((u) => u.inventoryCode);
@@ -216,13 +219,16 @@ export async function createItem(
     );
   }
 
-  // 3. Upload foto ke Cloudinary di folder 'invoks/items'
+  // 2. Upload foto ke Cloudinary di folder 'invoks/items'
+  const tUploadStart = performance.now();
   const { url: imageUrl, publicId: imagePublicId } = await uploadImage(
     file.buffer,
     file.mimetype,
     "invoks/items"
   );
+  const uploadMs = Math.round(performance.now() - tUploadStart);
 
+  const tDbStart = performance.now();
   let newItemId: number;
   try {
     await db.transaction(async (tx) => {
@@ -262,8 +268,13 @@ export async function createItem(
     throw err;
   }
 
-  // 4. Pembacaan respons dilakukan DI LUAR blok transaksi
-  return await getItemById(newItemId!, true);
+  // 3. Pembacaan respons dilakukan DI LUAR blok transaksi
+  const result = await getItemById(newItemId!, true);
+  const dbMs = Math.round(performance.now() - tDbStart);
+  console.info(
+    `[Item] createItem timing validate=${validateMs}ms upload=${uploadMs}ms db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
+  return result;
 }
 
 export async function updateItem(
@@ -272,7 +283,22 @@ export async function updateItem(
   file?: Express.Multer.File,
   adminUserId?: number
 ) {
-  const currentItem = await getItemById(id, true);
+  const tStart = performance.now();
+
+  const [currentItem] = await db
+    .select({
+      id: items.id,
+      name: items.name,
+      categoryId: items.categoryId,
+      imagePublicId: items.imagePublicId,
+    })
+    .from(items)
+    .where(eq(items.id, id))
+    .limit(1);
+
+  if (!currentItem) {
+    throw new AppError(404, "Barang tidak ditemukan atau tidak aktif");
+  }
 
   const hasItemFields =
     input.categoryId !== undefined ||
@@ -285,7 +311,7 @@ export async function updateItem(
 
   if (input.categoryId !== undefined) {
     const [category] = await db
-      .select()
+      .select({ id: itemCategories.id })
       .from(itemCategories)
       .where(eq(itemCategories.id, input.categoryId))
       .limit(1);
@@ -294,16 +320,20 @@ export async function updateItem(
       throw new AppError(404, "Kategori barang tidak ditemukan");
     }
   }
+  const validateMs = Math.round(performance.now() - tStart);
 
   let newImageUrl: string | undefined;
   let newImagePublicId: string | undefined;
 
+  const tUploadStart = performance.now();
   if (file) {
     const result = await uploadImage(file.buffer, file.mimetype, "invoks/items");
     newImageUrl = result.url;
     newImagePublicId = result.publicId;
   }
+  const uploadMs = file ? Math.round(performance.now() - tUploadStart) : 0;
 
+  const tDbStart = performance.now();
   const updateData: Record<string, unknown> = {};
   if (input.categoryId !== undefined) updateData.categoryId = input.categoryId;
   if (input.name !== undefined) updateData.name = input.name;
@@ -324,16 +354,20 @@ export async function updateItem(
     }
   }
 
-  // Hapus foto lama dari Cloudinary SETELAH DB update berhasil
+  // Hapus foto lama dari Cloudinary di background SETELAH DB update berhasil
   if (
     newImagePublicId &&
     currentItem.imagePublicId &&
     currentItem.imagePublicId !== newImagePublicId
   ) {
-    await deleteImage(currentItem.imagePublicId);
+    void deleteImage(currentItem.imagePublicId);
   }
 
   const updatedItem = await getItemById(id, true);
+  const dbMs = Math.round(performance.now() - tDbStart);
+  console.info(
+    `[Item] updateItem timing validate=${validateMs}ms upload=${uploadMs}ms db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
 
   void recordAuditLog({
     actorUserId: adminUserId ?? null,

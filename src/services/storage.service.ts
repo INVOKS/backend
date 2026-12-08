@@ -16,7 +16,7 @@ export interface UploadResult {
  */
 export async function uploadImage(
   buffer: Buffer,
-  mimeType: string,
+  _mimeType: string,
   folder: string
 ): Promise<UploadResult> {
   return new Promise((resolve, reject) => {
@@ -24,7 +24,7 @@ export async function uploadImage(
       {
         asset_folder: folder, // Dynamic folders mode
         resource_type: "image",
-        format: mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg",
+        timeout: 30000,
       },
       (error, result) => {
         if (error || !result) {

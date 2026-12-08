@@ -183,20 +183,25 @@ export async function createRoom(
   input: CreateRoomInput,
   file: Express.Multer.File
 ): Promise<Room> {
-  const building = await db.query.buildings.findFirst({
-    where: eq(buildings.id, input.buildingId),
-  });
+  const tStart = performance.now();
+
+  const [building, existing] = await Promise.all([
+    db.query.buildings.findFirst({
+      where: eq(buildings.id, input.buildingId),
+    }),
+    db.query.rooms.findFirst({
+      columns: { id: true },
+      where: and(
+        eq(rooms.buildingId, input.buildingId),
+        eq(rooms.roomCode, input.roomCode)
+      ),
+    }),
+  ]);
+  const validateMs = Math.round(performance.now() - tStart);
 
   if (!building) {
     throw new AppError(404, "Gedung yang dipilih tidak ditemukan");
   }
-
-  const existing = await db.query.rooms.findFirst({
-    where: and(
-      eq(rooms.buildingId, input.buildingId),
-      eq(rooms.roomCode, input.roomCode)
-    ),
-  });
 
   if (existing) {
     throw new AppError(
@@ -206,12 +211,15 @@ export async function createRoom(
   }
 
   // Upload foto ke Cloudinary setelah validasi data berhasil
+  const tUploadStart = performance.now();
   const { url: imageUrl, publicId: imagePublicId } = await uploadImage(
     file.buffer,
     file.mimetype,
     "invoks/rooms"
   );
+  const uploadMs = Math.round(performance.now() - tUploadStart);
 
+  const tDbStart = performance.now();
   let newRoomId: number;
   try {
     const [inserted] = await db
@@ -242,7 +250,12 @@ export async function createRoom(
     throw err;
   }
 
-  return await getRoomById(newRoomId);
+  const createdRoom = await getRoomById(newRoomId);
+  const dbMs = Math.round(performance.now() - tDbStart);
+  console.info(
+    `[Room] createRoom timing validate=${validateMs}ms upload=${uploadMs}ms db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
+  return createdRoom;
 }
 
 export async function updateRoom(
@@ -251,7 +264,25 @@ export async function updateRoom(
   file?: Express.Multer.File,
   adminUserId?: number
 ): Promise<Room> {
-  const currentRoom = await getRoomById(id);
+  const tStart = performance.now();
+
+  const [currentRoom] = await db
+    .select({
+      id: rooms.id,
+      buildingId: rooms.buildingId,
+      roomCode: rooms.roomCode,
+      name: rooms.name,
+      capacityMin: rooms.capacityMin,
+      capacityMax: rooms.capacityMax,
+      imagePublicId: rooms.imagePublicId,
+    })
+    .from(rooms)
+    .where(eq(rooms.id, id))
+    .limit(1);
+
+  if (!currentRoom) {
+    throw new AppError(404, "Ruangan tidak ditemukan");
+  }
 
   const hasFields =
     input.buildingId !== undefined ||
@@ -274,6 +305,7 @@ export async function updateRoom(
 
   if (input.buildingId !== undefined || input.roomCode !== undefined) {
     const duplicate = await db.query.rooms.findFirst({
+      columns: { id: true },
       where: and(
         eq(rooms.buildingId, targetBuildingId),
         eq(rooms.roomCode, targetRoomCode)
@@ -287,17 +319,21 @@ export async function updateRoom(
       );
     }
   }
+  const validateMs = Math.round(performance.now() - tStart);
 
   let newImageUrl: string | undefined;
   let newImagePublicId: string | undefined;
 
+  const tUploadStart = performance.now();
   if (file) {
     // Upload foto baru dulu
     const result = await uploadImage(file.buffer, file.mimetype, "invoks/rooms");
     newImageUrl = result.url;
     newImagePublicId = result.publicId;
   }
+  const uploadMs = file ? Math.round(performance.now() - tUploadStart) : 0;
 
+  const tDbStart = performance.now();
   try {
     await db
       .update(rooms)
@@ -323,12 +359,16 @@ export async function updateRoom(
     throw err;
   }
 
-  // Hapus foto lama dari Cloudinary SETELAH DB update berhasil
+  // Hapus foto lama dari Cloudinary di background SETELAH DB update berhasil
   if (newImagePublicId && currentRoom.imagePublicId && currentRoom.imagePublicId !== newImagePublicId) {
-    await deleteImage(currentRoom.imagePublicId);
+    void deleteImage(currentRoom.imagePublicId);
   }
 
   const updatedRoom = await getRoomById(id);
+  const dbMs = Math.round(performance.now() - tDbStart);
+  console.info(
+    `[Room] updateRoom timing validate=${validateMs}ms upload=${uploadMs}ms db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
 
   void recordAuditLog({
     actorUserId: adminUserId ?? null,
