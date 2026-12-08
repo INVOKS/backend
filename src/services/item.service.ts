@@ -3,7 +3,9 @@ import { db } from "../db/index.js";
 import { itemCategories, type ItemCategory } from "../db/schema/item-categories.js";
 import { items, type Item } from "../db/schema/items.js";
 import { itemUnits, type ItemUnit } from "../db/schema/item-units.js";
+import { itemBorrowingUnits } from "../db/schema/item-borrowing-units.js";
 import { AppError } from "../utils/app-error.js";
+import { escapeLikePattern } from "../utils/like.js";
 import { uploadImage, deleteImage } from "./storage.service.js";
 import { recordAuditLog } from "./audit-log.service.js";
 import type {
@@ -41,7 +43,7 @@ export async function getItems(options: ItemFilterOptions = {}) {
   }
 
   if (q !== undefined && q.trim() !== "") {
-    conditions.push(like(items.name, `%${q.trim()}%`));
+    conditions.push(like(items.name, `%${escapeLikePattern(q.trim())}%`));
   }
 
   const itemList = await db
@@ -333,6 +335,66 @@ export async function setItemActiveStatus(
   });
 
   return after;
+}
+
+export async function deleteItem(id: number, adminUserId?: number) {
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AppError(400, "ID barang tidak valid");
+  }
+
+  const currentItem = await getItemById(id, true);
+
+  await db.transaction(async (tx) => {
+    const unitRows = await tx
+      .select({ id: itemUnits.id })
+      .from(itemUnits)
+      .where(eq(itemUnits.itemId, id));
+
+    const unitIds = unitRows.map((u) => u.id);
+
+    if (unitIds.length > 0) {
+      const [usedInBorrowing] = await tx
+        .select({ id: itemBorrowingUnits.id })
+        .from(itemBorrowingUnits)
+        .where(inArray(itemBorrowingUnits.itemUnitId, unitIds))
+        .limit(1);
+
+      if (usedInBorrowing) {
+        throw new AppError(
+          409,
+          "Barang tidak dapat dihapus permanen karena memiliki riwayat peminjaman. Gunakan fitur arsipkan sebagai gantinya."
+        );
+      }
+
+      await tx.delete(itemUnits).where(eq(itemUnits.itemId, id));
+    }
+
+    await tx.delete(items).where(eq(items.id, id));
+  });
+
+  // Hapus foto lama dari Cloudinary SETELAH transaksi DB berhasil
+  if (currentItem.imagePublicId) {
+    await deleteImage(currentItem.imagePublicId);
+  }
+
+  void recordAuditLog({
+    actorUserId: adminUserId ?? null,
+    action: "DELETE",
+    entityType: "item",
+    entityId: String(id),
+    beforeData: {
+      name: currentItem.name,
+      categoryId: currentItem.categoryId,
+      unitCount: currentItem.units.length,
+    },
+    afterData: null,
+  });
+
+  return {
+    id: currentItem.id,
+    name: currentItem.name,
+    deletedUnitsCount: currentItem.units.length,
+  };
 }
 
 export async function addUnitsToItem(itemId: number, input: AddUnitsInput) {

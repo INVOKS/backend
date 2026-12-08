@@ -15,7 +15,7 @@ import type {
   ResetPasswordInput,
 } from "../validators/auth.validator.js";
 
-export type SafeUser = Omit<User, "passwordHash">;
+export type SafeUser = Omit<User, "passwordHash" | "profileImagePublicId">;
 
 export async function registerUser(input: RegisterInput): Promise<SafeUser> {
   const existingUser = await db.query.users.findFirst({
@@ -47,6 +47,7 @@ export async function registerUser(input: RegisterInput): Promise<SafeUser> {
     where: eq(users.id, inserted.id),
     columns: {
       passwordHash: false,
+      profileImagePublicId: false,
     },
   });
 
@@ -92,7 +93,7 @@ export async function loginUser(
     input.rememberMe
   );
 
-  const { passwordHash: _, ...safeUser } = existingUser;
+  const { passwordHash: _, profileImagePublicId: _p, ...safeUser } = existingUser;
 
   return {
     token,
@@ -105,6 +106,7 @@ export async function getUserById(id: number): Promise<SafeUser> {
     where: eq(users.id, id),
     columns: {
       passwordHash: false,
+      profileImagePublicId: false,
     },
   });
 

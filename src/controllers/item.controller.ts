@@ -116,6 +116,16 @@ export async function unarchive(req: Request, res: Response): Promise<void> {
   });
 }
 
+export async function remove(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  const data = await itemService.deleteItem(id, req.user?.id);
+
+  sendSuccess(res, {
+    message: "Barang beserta unit fisiknya berhasil dihapus permanen",
+    data,
+  });
+}
+
 export async function addUnits(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   const validated = addUnitsSchema.parse(normalizeBodyKeys(req.body));

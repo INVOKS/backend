@@ -20,7 +20,9 @@ import {
 
 export type NotificationType =
   | "room_booking_created"
+  | "room_booking_cancelled"
   | "item_borrowing_created"
+  | "item_borrowing_cancelled"
   | "item_return_confirmed"
   | "return_due_soon"
   | "return_overdue";

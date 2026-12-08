@@ -4,6 +4,7 @@ import { systemSettings } from "../db/schema/system-settings.js";
 import { users } from "../db/schema/users.js";
 import { AppError } from "../utils/app-error.js";
 import { recordAuditLog } from "./audit-log.service.js";
+import { aiPolicySettingValueSchema } from "../validators/system-setting.validator.js";
 
 export const DEFAULT_SYSTEM_SETTINGS: Array<{
   settingKey: string;
@@ -36,6 +37,13 @@ export const DEFAULT_SYSTEM_SETTINGS: Array<{
       jobIntervalMinutes: 15,
     },
     description: "Kebijakan pengingat otomatis peminjaman barang",
+  },
+  {
+    settingKey: "ai_policy",
+    settingValue: {
+      maxRequestsPerDay: 30,
+    },
+    description: "Kebijakan batas pemakaian asisten AI per pengguna per hari",
   },
 ];
 
@@ -130,8 +138,21 @@ export async function updateSystemSetting(
 ) {
   const existing = await getSystemSettingByKey(key);
 
+  let validatedSettingValue = input.settingValue;
+  if (key === "ai_policy") {
+    const parsed = aiPolicySettingValueSchema.safeParse(input.settingValue);
+    if (!parsed.success) {
+      throw new AppError(
+        400,
+        parsed.error.issues[0]?.message ??
+          "Format settingValue untuk ai_policy tidak valid"
+      );
+    }
+    validatedSettingValue = parsed.data;
+  }
+
   const updateData: Partial<typeof systemSettings.$inferInsert> = {
-    settingValue: input.settingValue,
+    settingValue: validatedSettingValue,
     updatedBy: updaterUserId,
     updatedAt: new Date(),
   };
@@ -156,7 +177,7 @@ export async function updateSystemSetting(
       description: existing.description,
     },
     afterData: {
-      settingValue: input.settingValue,
+      settingValue: validatedSettingValue,
       description: input.description ?? existing.description,
     },
   });

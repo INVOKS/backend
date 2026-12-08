@@ -67,6 +67,28 @@ export async function detail(req: Request, res: Response): Promise<void> {
   });
 }
 
+export async function cancel(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  if (isNaN(id) || id <= 0 || !Number.isInteger(id)) {
+    throw new AppError(400, "ID peminjaman ruangan tidak valid");
+  }
+
+  const user = req.user;
+  if (!user) {
+    throw new AppError(401, "Silakan login terlebih dahulu");
+  }
+
+  const data = await roomBookingService.cancelBooking(id, {
+    userId: user.id,
+    role: user.role,
+  });
+
+  sendSuccess(res, {
+    message: "Peminjaman ruangan berhasil dibatalkan",
+    data,
+  });
+}
+
 export async function availability(req: Request, res: Response): Promise<void> {
   const roomId = Number(req.params.id);
   const isAdmin = req.user?.role === "admin";

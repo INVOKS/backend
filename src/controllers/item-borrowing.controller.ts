@@ -92,3 +92,25 @@ export async function confirmReturn(
     data,
   });
 }
+
+export async function cancel(req: Request, res: Response): Promise<void> {
+  const borrowingId = Number(req.params.id);
+  if (isNaN(borrowingId) || borrowingId <= 0 || !Number.isInteger(borrowingId)) {
+    throw new AppError(400, "ID peminjaman barang tidak valid");
+  }
+
+  const user = req.user;
+  if (!user) {
+    throw new AppError(401, "Silakan login terlebih dahulu");
+  }
+
+  const data = await itemBorrowingService.cancelItemBorrowing(borrowingId, {
+    userId: user.id,
+    role: user.role,
+  });
+
+  sendSuccess(res, {
+    message: "Peminjaman barang berhasil dibatalkan",
+    data,
+  });
+}

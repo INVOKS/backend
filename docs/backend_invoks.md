@@ -39,6 +39,8 @@ Langkah tambahan di luar nomor tahap yang sudah selesai: **pemindahan penyimpana
 | `0008_brave_lester` | Tabel Tahap 07: `notifications`, `reminder_logs` |
 | `0009_funny_groot` | Tabel Tahap 08: `password_reset_tokens` |
 | `0010_brief_abomination` | Tabel Tahap 09: `audit_logs`, `system_settings`, `idempotency_requests` |
+| `0011_superb_gorgon` | Tabel Tahap 10: `ai_usage_logs` |
+| `0012_parallel_leper_queen` | Tambah kolom `users.profile_image_public_id` (varchar 255, nullable) untuk penghapusan avatar lama di Cloudinary |
 
 ## 1. Gambaran Fitur
 
@@ -53,7 +55,7 @@ Langkah tambahan di luar nomor tahap yang sudah selesai: **pemindahan penyimpana
 - Durasi peminjaman tidak dibatasi khusus, tetapi harus valid dan tersedia.
 
 **Belum diputuskan (tandai "pending", jangan diimplementasikan dulu):**
-- pembatalan booking (termasuk sebagian slot)
+- pembatalan sebagian slot (pembatalan seluruh transaksi sudah diimplementasikan)
 - pencatatan serah-terima awal barang
 - aturan pemesanan barang di masa depan jika unit belum kembali
 - jam layanan berbeda per gedung
@@ -108,7 +110,7 @@ Hasilnya berupa daftar "yang sudah ada vs yang dibutuhkan" beserta risikonya.
 
 ### Tahap 01 — User & role (selesai)
 
-Kolom `users`: `id`, `role` (`user`/`admin`, default `user`), `full_name`, `email` (unik), `password_hash` (bcrypt cost 10), `gender` (enum `female`/`male`, nullable), `date_of_birth` (date, nullable), `department` (varchar 100, nullable), `user_type` (varchar 50, nullable; bukan enum database, nilai yang dipakai `student`/`lecturer`/`staff`), `academic_id` (varchar 50, nullable), `phone` (varchar 20, nullable), `profile_image_url` (text, nullable), `building_id` (int, nullable, belum dipakai, tanpa FK), `is_active`, `created_at`, `updated_at`. Semua kolom profil bersifat nullable.
+Kolom `users`: `id`, `role` (`user`/`admin`, default `user`), `full_name`, `email` (unik), `password_hash` (bcrypt cost 10), `gender` (enum `female`/`male`, nullable), `date_of_birth` (date, nullable), `department` (varchar 100, nullable), `user_type` (varchar 50, nullable; bukan enum database, nilai yang dipakai `student`/`lecturer`/`staff`), `academic_id` (varchar 50, nullable), `phone` (varchar 20, nullable), `profile_image_url` (text, nullable), `profile_image_public_id` (varchar 255, nullable; internal untuk hapus aset Cloudinary, tidak dikembalikan ke response API), `building_id` (int, nullable, belum dipakai, tanpa FK), `is_active`, `created_at`, `updated_at`. Semua kolom profil bersifat nullable.
 
 - Register publik **selalu** menghasilkan `user`, walau client mengirim `admin`.
 - Admin dibuat lewat seed (`npm run db:seed`, membaca `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` dari `.env`) atau proses terkontrol, bukan registrasi terbuka. Seed juga mengisi gedung KP, BNI, Dieng.
@@ -144,10 +146,12 @@ Endpoint:
 | PATCH | `/api/buildings/:id/archive`, `/unarchive` | Admin | |
 | GET | `/api/facilities`, `/api/facilities/:id` | Login | |
 | POST, PUT, DELETE | `/api/facilities`, `/api/facilities/:id` | Admin | DELETE hanya jika belum dipakai ruangan |
-| GET | `/api/rooms`, `/api/rooms/:id` | Login | Filter `buildingId`, `floor`; user hanya melihat ruangan aktif di gedung aktif |
+| GET | `/api/rooms`, `/api/rooms/:id` | Login | Filter `buildingId`, `floor`, `q` (cari nama ruangan, kode ruangan, nama gedung), admin boleh `?includeInactive=true`; user hanya melihat ruangan aktif di gedung aktif |
 | POST, PUT | `/api/rooms`, `/api/rooms/:id` | Admin | Multipart (lihat field di atas) |
 | PATCH | `/api/rooms/:id/archive`, `/unarchive` | Admin | |
 | PUT | `/api/rooms/:id/facilities` | Admin | Body `{ facilities: [{ facilityId, quantity }] }` |
+
+Contoh pencarian ruangan: `GET /api/rooms?q=lab&floor=2`. Untuk pencarian gabungan ruangan + barang di sisi client (Flutter/Web), panggil `GET /api/rooms?q=...` dan `GET /api/items?q=...` secara paralel.
 
 ### Tahap 03 — Booking ruangan multi-tanggal / multi-slot (selesai)
 
@@ -190,7 +194,7 @@ Kolom `status`, `cancelled_at`, `cancelled_by_user_id` untuk slot **ditunda** sa
 - Status mendatang/berlangsung/selesai **dihitung dari waktu** (Jakarta) terhadap slot, tidak disimpan. Slot yang sedang berjalan dihitung `past` pada availability (berdasarkan jam mulai).
 - Query baca memakai `select`/`join` biasa, bukan `with:` (aturan 11). Pembacaan data respons di luar blok transaksi.
 - Contoh: Andi (`users.id=5`) booking pertama jadi `room_bookings.id=101`, booking berikutnya dapat ID lain, tetapi `user_id` tetap 5.
-- **Catatan pembatalan (pending):** karena `UNIQUE(room_id, start_at)`, slot yang dibatalkan harus dihapus atau ditangani khusus, jika tidak ruangan tetap terkunci.
+- **Pembatalan booking ruangan (`PATCH /api/room-bookings/:id/cancel`):** boleh dilakukan oleh pemilik atau admin selama status masih `booked` dan waktu Jakarta saat ini masih sebelum `start_at` slot paling awal (seluruh booking, tanpa pembatalan sebagian). Dalam satu transaksi (`SELECT ... FOR UPDATE` pada header), snapshot slot disimpan ke `audit_logs.before_data` (aksi `CANCEL`), semua baris `room_booking_slots` dihapus agar ruangan terbuka kembali, dan `status` diubah menjadi `cancelled`. Setelah transaksi: `recordAuditLog` dan notifikasi `room_booking_cancelled` dikirim ke pemilik.
 
 **Endpoint:**
 
@@ -199,6 +203,7 @@ Kolom `status`, `cancelled_at`, `cancelled_by_user_id` untuk slot **ditunda** sa
 | POST | `/api/room-bookings` | User login | Ajukan booking |
 | GET | `/api/room-bookings/me` | User login | Riwayat milik sendiri, dengan slot |
 | GET | `/api/room-bookings/:id` | Pemilik atau admin | Detail |
+| PATCH | `/api/room-bookings/:id/cancel` | Pemilik atau admin | Batalkan seluruh booking sebelum slot paling awal dimulai |
 | GET | `/api/room-bookings` | Admin | Semua booking; filter `roomId`, `date`, `status` |
 | GET | `/api/rooms/:id/availability` | Login | Tepat satu dari `?date=YYYY-MM-DD` atau `?month=YYYY-MM` |
 
@@ -249,7 +254,7 @@ Aturan:
 | Method | Path | Akses | Keterangan |
 |---|---|---|---|
 | GET | `/api/item-categories` | Login | Daftar kategori |
-| GET | `/api/items` | Login | Filter `categoryId`, `q`; admin boleh `?includeInactive=true`; berisi `totalUnits` dan `availableUnits` |
+| GET | `/api/items` | Login | Filter `categoryId`, `q` (maks. 100 karakter, cari nama barang); admin boleh `?includeInactive=true`; berisi `totalUnits` dan `availableUnits` |
 | GET | `/api/items/:id` | Login | Detail dan unit; user hanya melihat unit aktif berkondisi `good`, admin melihat semua unit |
 | POST | `/api/items` | Admin | Multipart: `categoryId`, `name`, `description`, `specifications` (JSON), `units` (JSON array), `image` |
 | PUT | `/api/items/:id` | Admin | Multipart, parsial; field `units` ditolak 400 |
@@ -337,6 +342,7 @@ Constraint: **UNIQUE(`item_unit_id`, `start_at`)** sebagai pengaman kedua dari b
 | GET | `/api/item-borrowings/me` | User login | Daftar peminjaman milik user sendiri |
 | GET | `/api/item-borrowings` | Admin | Seluruh peminjaman barang; filter `status`, `itemUnitId`, `date` |
 | GET | `/api/item-borrowings/:id` | Pemilik / Admin | Detail peminjaman beserta unit dan slot |
+| PATCH | `/api/item-borrowings/:id/cancel` | Pemilik / Admin | Batalkan seluruh peminjaman (status `booked`, sebelum slot paling awal, belum ada unit dikembalikan; slot dihapus, snapshot di `audit_logs`) |
 | GET | `/api/item-units/:id/availability` | User login | Ketersediaan unit barang per hari (`?date=`) atau per bulan (`?month=`) |
 
 **Format request `POST /api/item-borrowings`:**
@@ -410,7 +416,9 @@ Notifikasi **tidak diinput manual** oleh admin atau user. Backend yang membuatny
 
 1. **Dipicu kejadian (event-based):** saat suatu proses berhasil disimpan (di luar transaksi utama), backend membuat baris di `notifications` dengan pembungkus `try/catch` aman agar tidak mengganggu transaksi utama.
    - `room_booking_created`: dibuat saat pemesanan ruangan berhasil diajukan (`reference_type = "room_booking"`).
+   - `room_booking_cancelled`: dibuat saat pemesanan ruangan dibatalkan oleh pemilik atau admin (`reference_type = "room_booking"`).
    - `item_borrowing_created`: dibuat saat peminjaman barang berhasil diajukan (`reference_type = "item_borrowing"`).
+   - `item_borrowing_cancelled`: dibuat saat peminjaman barang dibatalkan oleh pemilik atau admin (`reference_type = "item_borrowing"`).
    - `item_return_confirmed`: dibuat saat admin mengonfirmasi pengembalian unit barang.
 2. **Dipicu jadwal (job terjadwal di server):** background worker berjalan berkala (default interval 15 menit, configurable lewat `REMINDER_JOB_INTERVAL_MS`), mengevaluasi peminjaman barang aktif (`status = "booked"` dan `returned_at IS NULL`):
    - `return_due_soon`: dipicu ketika batas akhir pengembalian unit berada di rentang 30 menit ke depan (`nowJakarta < maxEndAt <= nowJakarta + REMINDER_DUE_SOON_MINUTES`). Deduplication key: `return_due_soon:item_borrowing:<borrowingId>` (maks 1 kali per peminjaman).
@@ -421,7 +429,7 @@ Notifikasi **tidak diinput manual** oleh admin atau user. Backend yang membuatny
 - **`notifications`** (migrasi `0008_brave_lester`):
   - `id` (int PK autoIncrement)
   - `user_id` (FK → users, cascade)
-  - `type` (varchar 50: `room_booking_created`, `item_borrowing_created`, `item_return_confirmed`, `return_due_soon`, `return_overdue`)
+  - `type` (varchar 50: `room_booking_created`, `room_booking_cancelled`, `item_borrowing_created`, `item_borrowing_cancelled`, `item_return_confirmed`, `return_due_soon`, `return_overdue`)
   - `title` (varchar 255)
   - `message` (text)
   - `reference_type` (varchar 50: `room_booking`, `item_borrowing`)
@@ -477,7 +485,7 @@ Notifikasi **tidak diinput manual** oleh admin atau user. Backend yang membuatny
   - Helper `formatUserProfile` memecah `fullName` menjadi `firstName` dan `lastName` secara otomatis, menyertakan relasi `building: { id, name }`, serta tidak pernah mengekspos `passwordHash`.
   - Endpoint `GET /api/profile` (autentikasi): mengambil data profil pengguna saat ini.
   - Endpoint `PATCH /api/profile` (autentikasi): memperbarui nama, nomor telepon, jenis kelamin, tanggal lahir, departemen/prodi, jenis pengguna, NIM/NIP, dan gedung; pembaruan `email` dan `role` dilarang/diabaikan.
-  - Endpoint `PATCH /api/profile/avatar` (autentikasi): mengunggah foto profil ke Cloudinary pada folder `invoks/avatars` via `storage.service.ts` dan memperbarui `profile_image_url`. Mendukung field form-data `avatar` maupun fallback `image`.
+  - Endpoint `PATCH /api/profile/avatar` (autentikasi): mengunggah foto profil ke Cloudinary pada folder `invoks/avatars` via `storage.service.ts`, menyimpan `profile_image_url` dan `profile_image_public_id`, serta menghapus foto lama (`deleteImage(oldPublicId)`) **setelah** update DB berhasil (jika update DB gagal, foto baru yang terlanjur diupload langsung dihapus; user lama dengan `profile_image_public_id` `NULL` dilewati tanpa error). `profileImagePublicId` tidak disertakan di response API. Mendukung field form-data `avatar` maupun fallback `image`.
   - Endpoint `PATCH /api/profile/password` (autentikasi): memvalidasi kata sandi saat ini via bcrypt, memberlakukan kebijakan kata sandi kuat (minimal 8 karakter, huruf besar, huruf kecil, angka, karakter khusus), dan meng-hash kata sandi baru.
 
 - **Modul Lupa Kata Sandi (OTP 6 Digit via SMTP Nodemailer):**
@@ -563,7 +571,7 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
 | `CLOUDINARY_CLOUD_NAME` | Harus cocok dengan akun pemilik API key |
 | `CLOUDINARY_API_KEY` | Jangan ditampilkan atau di-commit |
 | `CLOUDINARY_API_SECRET` | Jangan ditampilkan atau di-commit |
-| `MAX_UPLOAD_MB` | Batas ukuran upload; default 1 jika kosong, bukan angka, atau di bawah 1; maksimum 1 (dibatasi 1 MB) |
+| `MAX_UPLOAD_MB` | Batas ukuran upload; default 5 jika kosong, bukan angka, atau di bawah 1; maksimum 5 (dibatasi 5 MB) |
 
 **Penyeragaman Format Respons JSON (`src/utils/response.ts`):**
 - Seluruh endpoint API menggunakan helper terpusat `sendSuccess` dan `sendError`.
@@ -586,7 +594,7 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
   ```
 
 **Aturan upload:**
-- Tipe file: jpg, jpeg, png, webp. Maksimal 1 MB (`1 * 1024 * 1024` bytes). Penyimpanan sementara memakai multer `memoryStorage`, jadi tidak ada file yang ditulis ke disk. Field form-data bernama `image` (atau `avatar` pada profil).
+- Tipe file: jpg, jpeg, png, webp. Maksimal 5 MB (`5 * 1024 * 1024` bytes). Penyimpanan sementara memakai multer `memoryStorage`, jadi tidak ada file yang ditulis ke disk. Field form-data bernama `image` (atau `avatar` pada profil).
 - Pesan error ukuran menyebut batas yang sedang berlaku. Error ukuran atau jumlah piksel dari Cloudinary dikembalikan sebagai 400, bukan 500.
 - `uploadImage(buffer, mimetype, folder)` mengembalikan `{ url, publicId }` (`secure_url` https). Folder ditentukan lewat `asset_folder` (akun memakai Dynamic folders), contohnya `invoks/rooms`.
 - `public_id` disimpan **persis** seperti respons upload, tidak disusun sendiri.
@@ -601,6 +609,15 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
 **Catatan verifikasi:**
 - Foto yang sudah terhapus bisa masih tampil di browser karena cache CDN. Untuk memastikan benar terhapus, buka URL dengan nomor versi diganti, misalnya `.../upload/v1/<public_id>.jpg`. Hasil 404 berarti aset sudah tidak ada.
 - Media Library Cloudinary sering terlambat memperbarui indeks; jangan jadikan hasil kosong di sana sebagai bukti tunggal.
+
+### Home — Peringkat Favorit (selesai)
+
+- **Endpoint:** `GET /api/home/favorites?limit=3` (wajib login; `limit` integer `1..10`, default `3`).
+- **Aturan:**
+  - Ruangan diurutkan berdasarkan jumlah booking berstatus `booked` (bukan `cancelled`) dalam 90 hari terakhir (Jakarta), menurun; seri diurutkan nama. Hanya ruangan aktif di gedung aktif.
+  - Barang diurutkan berdasarkan jumlah `item_borrowings` berstatus bukan `cancelled` yang memuat minimal satu unit dari barang tersebut (dihitung 1 kali per transaksi peminjaman) dalam 90 hari terakhir (Jakarta), menurun; seri diurutkan nama. Hanya barang aktif.
+  - Jika item dengan hitungan > 0 kurang dari `limit`, sisanya diisi dari entitas aktif lain dengan hitungan `0` (urut nama).
+- **Response:** `{ success, message, data: { rooms: [...], items: [...] } }` dengan bentuk elemen identik `GET /api/rooms` + `bookingCount` dan `GET /api/items` + `borrowCount`.
 
 ## 6. Relasi Inti
 
@@ -639,7 +656,7 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
 ## 8. Catatan untuk Frontend (fe-web dan Flutter)
 
 - **Respons user** memakai field `fullName`, `phone`, `profileImageUrl`, `dateOfBirth`, `department`, `userType`, `academicId`, `buildingId`, `isActive`. Request register memakai `fullName`, `confirmPassword`, dan `rememberMe` (login). Nilai enum database: `female`/`male` (gender) dan `available`/`borrowed`/`maintenance` (status ruangan). `userType` bukan enum database (string bebas); frontend memakai `student`/`lecturer`/`staff`.
-- **Upload foto:** multipart dengan field `image` (atau `avatar`), maksimal 1 MB, jpg/jpeg/png/webp.
+- **Upload foto:** multipart dengan field `image` (atau `avatar`), maksimal 5 MB, jpg/jpeg/png/webp.
 - **Waktu booking:** kirim tiap slot satu jam (`startAt` berformat `YYYY-MM-DDTHH:mm`). Tampilan boleh menggabungkan slot berurutan (misalnya 13.00 - 17.00), tetapi request tetap per jam. Ambil jam langsung dari teks respons (`substring`) agar tidak bergantung zona waktu perangkat, dan konversi `createdAt` (UTC) ke WIB.
 - **Warna kalender bulanan:** `open` (putih), `limited` (kuning), `full` (merah), `past` (abu/nonaktif). Slot abu di layar pilih jam berarti `booked` atau `past`.
 - **Alamat backend di emulator Android:** `10.0.2.2` (bukan `localhost`).

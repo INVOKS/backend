@@ -61,6 +61,25 @@ export const setRoomFacilitiesSchema = z.object({
     ),
 });
 
+export const roomFilterSchema = z.object({
+  buildingId: z.preprocess(
+    (val) => (val === "" ? undefined : val),
+    z.coerce.number().int().positive().optional()
+  ),
+  building_id: z.preprocess(
+    (val) => (val === "" ? undefined : val),
+    z.coerce.number().int().positive().optional()
+  ),
+  floor: z.string().trim().optional(),
+  q: z
+    .string()
+    .trim()
+    .max(100, "Kata kunci pencarian maksimal 100 karakter")
+    .optional(),
+  includeInactive: z.string().optional(),
+});
+
 export type CreateRoomInput = z.infer<typeof createRoomSchema>;
 export type UpdateRoomInput = z.infer<typeof updateRoomSchema>;
 export type SetRoomFacilitiesInput = z.infer<typeof setRoomFacilitiesSchema>;
+export type RoomFilterInput = z.infer<typeof roomFilterSchema>;

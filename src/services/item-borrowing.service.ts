@@ -329,6 +329,128 @@ export async function createItemBorrowing(
   return borrowing;
 }
 
+export async function cancelItemBorrowing(
+  borrowingId: number,
+  actor: { userId: number; role: string }
+) {
+  let ownerUserId = 0;
+  let borrowingCode = "";
+  let beforeData: Record<string, unknown> = {};
+
+  await db.transaction(async (tx) => {
+    const [borrowing] = await tx
+      .select()
+      .from(itemBorrowings)
+      .where(eq(itemBorrowings.id, borrowingId))
+      .for("update");
+
+    if (!borrowing) {
+      throw new AppError(404, "Peminjaman barang tidak ditemukan");
+    }
+
+    if (actor.role !== "admin" && borrowing.userId !== actor.userId) {
+      throw new AppError(
+        403,
+        "Anda tidak memiliki akses untuk membatalkan peminjaman ini"
+      );
+    }
+
+    if (borrowing.status === "cancelled") {
+      throw new AppError(400, "Peminjaman barang sudah dibatalkan");
+    }
+
+    if (borrowing.status === "completed") {
+      throw new AppError(
+        400,
+        "Peminjaman barang yang sudah selesai tidak dapat dibatalkan"
+      );
+    }
+
+    if (borrowing.status !== "booked") {
+      throw new AppError(400, "Peminjaman barang tidak dapat dibatalkan");
+    }
+
+    const units = await tx
+      .select()
+      .from(itemBorrowingUnits)
+      .where(eq(itemBorrowingUnits.itemBorrowingId, borrowing.id));
+
+    if (units.some((u) => u.returnedAt !== null)) {
+      throw new AppError(
+        400,
+        "Peminjaman barang tidak dapat dibatalkan karena sebagian atau seluruh unit sudah dikembalikan"
+      );
+    }
+
+    const slots = await tx
+      .select()
+      .from(itemBorrowingSlots)
+      .where(eq(itemBorrowingSlots.itemBorrowingId, borrowing.id))
+      .orderBy(asc(itemBorrowingSlots.startAt));
+
+    const nowJakarta = getNowJakartaString();
+    const earliestSlot = slots[0];
+    if (earliestSlot && nowJakarta >= earliestSlot.startAt) {
+      throw new AppError(
+        400,
+        "Peminjaman barang yang sudah berlangsung atau selesai tidak dapat dibatalkan"
+      );
+    }
+
+    ownerUserId = borrowing.userId;
+    borrowingCode = borrowing.borrowingCode;
+    beforeData = {
+      id: borrowing.id,
+      borrowingCode: borrowing.borrowingCode,
+      userId: borrowing.userId,
+      status: borrowing.status,
+      units: units.map((u) => ({
+        id: u.id,
+        itemUnitId: u.itemUnitId,
+      })),
+      slots: slots.map((s) => ({
+        id: s.id,
+        itemBorrowingUnitId: s.itemBorrowingUnitId,
+        itemUnitId: s.itemUnitId,
+        startAt: s.startAt,
+        endAt: s.endAt,
+      })),
+    };
+
+    await tx
+      .delete(itemBorrowingSlots)
+      .where(eq(itemBorrowingSlots.itemBorrowingId, borrowing.id));
+
+    await tx
+      .update(itemBorrowings)
+      .set({ status: "cancelled" })
+      .where(eq(itemBorrowings.id, borrowing.id));
+  });
+
+  await recordAuditLog({
+    actorUserId: actor.userId,
+    action: "CANCEL",
+    entityType: "item_borrowing",
+    entityId: String(borrowingId),
+    beforeData,
+    afterData: { status: "cancelled" },
+  });
+
+  const isByAdmin = actor.role === "admin" && ownerUserId !== actor.userId;
+  await createEventNotification({
+    userId: ownerUserId,
+    type: "item_borrowing_cancelled",
+    title: "Peminjaman Barang Dibatalkan",
+    message: isByAdmin
+      ? `Peminjaman barang ${borrowingCode} telah dibatalkan oleh admin.`
+      : `Peminjaman barang ${borrowingCode} berhasil dibatalkan.`,
+    referenceType: "item_borrowing",
+    referenceId: borrowingId,
+  });
+
+  return await getItemBorrowingById(borrowingId, actor);
+}
+
 export async function confirmItemBorrowingReturn(
   borrowingId: number,
   adminUserId: number,

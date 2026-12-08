@@ -45,6 +45,31 @@ export function getTodayJakartaDateString(): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+export function getTodayJakartaDayName(): string {
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    weekday: "long",
+  }).format(new Date());
+}
+
+/**
+ * Mengembalikan batas awal dan akhir hari kalender Asia/Jakarta saat ini dalam UTC Date
+ * untuk query kolom timestamp UTC (mis. created_at): [00:00 WIB -> UTC, 24:00 WIB -> UTC).
+ */
+export function getTodayJakartaUtcRange(): { startUtc: Date; endUtc: Date } {
+  const today = getTodayJakartaDateString();
+  const parts = today.split("-").map(Number);
+  const y = parts[0] ?? 2026;
+  const m = parts[1] ?? 1;
+  const d = parts[2] ?? 1;
+
+  // 00:00:00 WIB (UTC+7) = 17:00:00 UTC hari sebelumnya (-7 jam dari 00:00 UTC)
+  const startUtc = new Date(Date.UTC(y, m - 1, d, -7, 0, 0, 0));
+  const endUtc = new Date(Date.UTC(y, m - 1, d + 1, -7, 0, 0, 0));
+
+  return { startUtc, endUtc };
+}
+
 export function formatInputSlotToDbString(inputSlot: string): string {
   // Input: "YYYY-MM-DDTHH:mm" atau "YYYY-MM-DDTHH:mm:ss", boleh dengan akhiran "+07:00"
   // Output: "YYYY-MM-DD HH:mm:ss"

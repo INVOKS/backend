@@ -4,7 +4,7 @@ import { db } from "../db/index.js";
 import { users, type User } from "../db/schema/users.js";
 import { buildings } from "../db/schema/buildings.js";
 import { AppError } from "../utils/app-error.js";
-import { uploadImage } from "./storage.service.js";
+import { uploadImage, deleteImage } from "./storage.service.js";
 import type {
   UpdateProfileInput,
   ChangePasswordInput,
@@ -174,6 +174,20 @@ export async function updateAvatar(
     throw new AppError(400, "File gambar profil wajib diunggah");
   }
 
+  const existingRows = await db
+    .select({
+      id: users.id,
+      profileImagePublicId: users.profileImagePublicId,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  const currentUser = existingRows[0];
+  if (!currentUser) {
+    throw new AppError(404, "Pengguna tidak ditemukan");
+  }
+
   // Upload ke Cloudinary folder 'invoks/avatars'
   const uploadResult = await uploadImage(
     file.buffer,
@@ -181,13 +195,28 @@ export async function updateAvatar(
     "invoks/avatars"
   );
 
-  await db
-    .update(users)
-    .set({
-      profileImageUrl: uploadResult.url,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
+  try {
+    await db
+      .update(users)
+      .set({
+        profileImageUrl: uploadResult.url,
+        profileImagePublicId: uploadResult.publicId,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId));
+  } catch (err) {
+    // Jika DB update gagal setelah upload, hapus foto baru agar tidak jadi yatim
+    await deleteImage(uploadResult.publicId);
+    throw err;
+  }
+
+  // Hapus foto lama dari Cloudinary SETELAH DB update berhasil
+  if (
+    currentUser.profileImagePublicId &&
+    currentUser.profileImagePublicId !== uploadResult.publicId
+  ) {
+    await deleteImage(currentUser.profileImagePublicId);
+  }
 
   return getProfile(userId);
 }

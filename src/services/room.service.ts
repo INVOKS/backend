@@ -1,10 +1,11 @@
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, or, inArray, like } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { rooms, type Room } from "../db/schema/rooms.js";
 import { buildings } from "../db/schema/buildings.js";
 import { facilities } from "../db/schema/facilities.js";
 import { roomFacilities } from "../db/schema/room-facilities.js";
 import { AppError } from "../utils/app-error.js";
+import { escapeLikePattern } from "../utils/like.js";
 import { uploadImage, deleteImage } from "./storage.service.js";
 import { recordAuditLog } from "./audit-log.service.js";
 import type {
@@ -16,22 +17,19 @@ import type {
 export interface RoomFilterOptions {
   buildingId?: number | undefined;
   floor?: string | undefined;
+  q?: string | undefined;
   onlyActive?: boolean | undefined;
 }
 
 export async function getRooms(options: RoomFilterOptions = {}) {
-  const { buildingId, floor, onlyActive = true } = options;
+  const { buildingId, floor, q, onlyActive = true } = options;
 
   const conditions = [];
 
   if (onlyActive) {
     conditions.push(eq(rooms.isActive, true));
     // Ruangan di gedung yang tidak aktif tidak boleh tampil ke user non-admin
-    const activeBuildings = db
-      .select({ id: buildings.id })
-      .from(buildings)
-      .where(eq(buildings.isActive, true));
-    conditions.push(inArray(rooms.buildingId, activeBuildings));
+    conditions.push(eq(buildings.isActive, true));
   }
 
   if (buildingId !== undefined) {
@@ -42,11 +40,25 @@ export async function getRooms(options: RoomFilterOptions = {}) {
     conditions.push(eq(rooms.floor, floor.trim()));
   }
 
-  const roomList = await db
-    .select()
+  if (q !== undefined && q.trim() !== "") {
+    const pattern = `%${escapeLikePattern(q.trim())}%`;
+    conditions.push(
+      or(
+        like(rooms.name, pattern),
+        like(rooms.roomCode, pattern),
+        like(buildings.name, pattern)
+      )
+    );
+  }
+
+  const rows = await db
+    .select({ room: rooms })
     .from(rooms)
+    .innerJoin(buildings, eq(rooms.buildingId, buildings.id))
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(rooms.name);
+
+  const roomList = rows.map((r) => r.room);
 
   if (roomList.length === 0) {
     return [];

@@ -28,6 +28,7 @@ router.put(
 
 router.patch("/:id/archive", authenticate, requireAdmin, itemController.archive);
 router.patch("/:id/unarchive", authenticate, requireAdmin, itemController.unarchive);
+router.delete("/:id", authenticate, requireAdmin, itemController.remove);
 
 router.post("/:id/units", authenticate, requireAdmin, itemController.addUnits);
 

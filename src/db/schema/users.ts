@@ -22,6 +22,7 @@ export const users = mysqlTable("users", {
   academicId: varchar("academic_id", { length: 50 }),
   phone: varchar("phone", { length: 20 }),
   profileImageUrl: text("profile_image_url"),
+  profileImagePublicId: varchar("profile_image_public_id", { length: 255 }),
   buildingId: int("building_id"),
   isActive: boolean("is_active").default(true).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),

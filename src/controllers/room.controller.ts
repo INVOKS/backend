@@ -5,25 +5,22 @@ import {
   createRoomSchema,
   updateRoomSchema,
   setRoomFacilitiesSchema,
+  roomFilterSchema,
 } from "../validators/room.validator.js";
 import { sendSuccess } from "../utils/response.js";
 
 export async function list(req: Request, res: Response): Promise<void> {
   const isAdmin = req.user?.role === "admin";
-  const includeInactive = req.query.includeInactive === "true";
+  const filter = roomFilterSchema.parse(req.query);
+  const includeInactive = filter.includeInactive === "true";
   const onlyActive = !(isAdmin && includeInactive);
 
-  const buildingId = req.query.buildingId
-    ? Number(req.query.buildingId)
-    : req.query.building_id
-    ? Number(req.query.building_id)
-    : undefined;
-
-  const floor = req.query.floor ? String(req.query.floor) : undefined;
+  const buildingId = filter.buildingId ?? filter.building_id;
 
   const data = await roomService.getRooms({
     buildingId,
-    floor,
+    floor: filter.floor,
+    q: filter.q,
     onlyActive,
   });
 

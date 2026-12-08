@@ -25,5 +25,8 @@ router.get("/", authenticate, requireAdmin, roomBookingController.listAll);
 // Endpoint detail booking (hanya pemilik atau admin)
 router.get("/:id", authenticate, roomBookingController.detail);
 
+// Endpoint pembatalan booking ruangan (pemilik atau admin)
+router.patch("/:id/cancel", authenticate, roomBookingController.cancel);
+
 export default router;
 

@@ -13,29 +13,46 @@ import notificationRoutes from "./routes/notification.routes.js";
 import profileRoutes from "./routes/profile.routes.js";
 import auditLogRoutes from "./routes/audit-log.routes.js";
 import systemSettingRoutes from "./routes/system-setting.routes.js";
+import homeRoutes from "./routes/home.routes.js";
+import aiRoutes from "./modules/ai/ai.routes.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 import { sendSuccess } from "./utils/response.js";
 
 const app = express();
 
 const allowedOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(",").map((item) => item.trim())
+  ? process.env.CORS_ORIGIN.split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
   : null;
 
 // Konfigurasi CORS lengkap untuk Web Browser, Flutter Web, Mobile, dan API clients
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Izinkan jika tanpa origin (mobile apps, Postman/curl) atau jika wildcard diset
-      if (!origin || !allowedOrigins || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
+      // Izinkan jika tanpa origin (mobile apps, Postman/curl)
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+
+      const isDevLocalOrigin =
+        process.env.NODE_ENV !== "production" &&
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+
+      if (
+        isDevLocalOrigin ||
+        (allowedOrigins !== null &&
+          (allowedOrigins.includes("*") || allowedOrigins.includes(origin)))
+      ) {
         callback(null, true);
       } else {
-        callback(new Error(`Origin ${origin} tidak diizinkan oleh CORS`));
+        callback(null, false);
       }
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-Requested-With"],
+    allowedHeaders: ["Authorization", "Content-Type", "Idempotency-Key"],
   })
 );
 
@@ -77,6 +94,8 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/system-settings", systemSettingRoutes);
+app.use("/api/home", homeRoutes);
+app.use("/api/ai", aiRoutes);
 
 // Error handler diletakkan paling bawah setelah seluruh rute
 app.use(errorHandler);

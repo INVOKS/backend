@@ -1,4 +1,4 @@
-import { eq, and, inArray, gte, lte, desc } from "drizzle-orm";
+import { eq, and, inArray, gte, lte, desc, asc } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { roomBookings, type RoomBooking } from "../db/schema/room-bookings.js";
 import {
@@ -10,6 +10,7 @@ import { buildings } from "../db/schema/buildings.js";
 import { users } from "../db/schema/users.js";
 import { AppError } from "../utils/app-error.js";
 import { createEventNotification } from "./notification.service.js";
+import { recordAuditLog } from "./audit-log.service.js";
 import {
   getNowJakartaString,
   formatInputSlotToDbString,
@@ -215,6 +216,105 @@ export async function createBooking(
   });
 
   return booking;
+}
+
+export async function cancelBooking(
+  bookingId: number,
+  actor: { userId: number; role: string }
+) {
+  let ownerUserId = 0;
+  let bookingCode = "";
+  let beforeData: Record<string, unknown> = {};
+
+  await db.transaction(async (tx) => {
+    const [booking] = await tx
+      .select()
+      .from(roomBookings)
+      .where(eq(roomBookings.id, bookingId))
+      .for("update");
+
+    if (!booking) {
+      throw new AppError(404, "Peminjaman ruangan tidak ditemukan");
+    }
+
+    if (actor.role !== "admin" && booking.userId !== actor.userId) {
+      throw new AppError(
+        403,
+        "Anda tidak memiliki akses untuk membatalkan peminjaman ini"
+      );
+    }
+
+    if (booking.status === "cancelled") {
+      throw new AppError(400, "Peminjaman ruangan sudah dibatalkan");
+    }
+
+    if (booking.status !== "booked") {
+      throw new AppError(400, "Peminjaman ruangan tidak dapat dibatalkan");
+    }
+
+    const slots = await tx
+      .select()
+      .from(roomBookingSlots)
+      .where(eq(roomBookingSlots.roomBookingId, booking.id))
+      .orderBy(asc(roomBookingSlots.startAt));
+
+    const nowJakarta = getNowJakartaString();
+    const earliestSlot = slots[0];
+    if (earliestSlot && nowJakarta >= earliestSlot.startAt) {
+      throw new AppError(
+        400,
+        "Peminjaman ruangan yang sudah berlangsung atau selesai tidak dapat dibatalkan"
+      );
+    }
+
+    ownerUserId = booking.userId;
+    bookingCode = booking.bookingCode;
+    beforeData = {
+      id: booking.id,
+      bookingCode: booking.bookingCode,
+      userId: booking.userId,
+      roomId: booking.roomId,
+      status: booking.status,
+      slots: slots.map((s) => ({
+        id: s.id,
+        roomId: s.roomId,
+        startAt: s.startAt,
+        endAt: s.endAt,
+      })),
+    };
+
+    await tx
+      .delete(roomBookingSlots)
+      .where(eq(roomBookingSlots.roomBookingId, booking.id));
+
+    await tx
+      .update(roomBookings)
+      .set({ status: "cancelled" })
+      .where(eq(roomBookings.id, booking.id));
+  });
+
+  await recordAuditLog({
+    actorUserId: actor.userId,
+    action: "CANCEL",
+    entityType: "room_booking",
+    entityId: String(bookingId),
+    beforeData,
+    afterData: { status: "cancelled" },
+  });
+
+  const isByAdmin = actor.role === "admin" && ownerUserId !== actor.userId;
+  await createEventNotification({
+    userId: ownerUserId,
+    type: "room_booking_cancelled",
+    title: "Peminjaman Ruangan Dibatalkan",
+    message: isByAdmin
+      ? `Peminjaman ruangan ${bookingCode} telah dibatalkan oleh admin.`
+      : `Peminjaman ruangan ${bookingCode} berhasil dibatalkan.`,
+    referenceType: "room_booking",
+    referenceId: bookingId,
+  });
+
+  return await getBookingById(bookingId);
 }
 
 export async function getBookingById(id: number) {

@@ -1,12 +1,12 @@
 import multer from "multer";
 import { AppError } from "../utils/app-error.js";
 
-// Batas ukuran upload: default 1 MB jika kosong, bukan angka, atau < 1; maksimal 1 MB sesuai ketentuan sistem
+// Batas ukuran upload: default 5 MB jika kosong, bukan angka, atau < 1; maksimal 5 MB sesuai ketentuan sistem
 const parsedMb = Number(process.env.MAX_UPLOAD_MB);
 export const MAX_UPLOAD_MB =
   !process.env.MAX_UPLOAD_MB || isNaN(parsedMb) || parsedMb < 1
-    ? 1
-    : Math.min(parsedMb, 1);
+    ? 5
+    : Math.min(parsedMb, 5);
 
 const fileFilter = (
   _req: any,

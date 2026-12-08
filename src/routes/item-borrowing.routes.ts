@@ -33,4 +33,7 @@ router.patch(
 // Endpoint detail peminjaman barang (hanya pemilik atau admin)
 router.get("/:id", authenticate, itemBorrowingController.detail);
 
+// Endpoint pembatalan peminjaman barang (pemilik atau admin)
+router.patch("/:id/cancel", authenticate, itemBorrowingController.cancel);
+
 export default router;

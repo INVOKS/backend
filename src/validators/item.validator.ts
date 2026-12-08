@@ -132,7 +132,11 @@ export const updateUnitSchema = z.object({
 
 export const itemFilterSchema = z.object({
   categoryId: z.coerce.number().int().positive().optional(),
-  q: z.string().trim().optional(),
+  q: z
+    .string()
+    .trim()
+    .max(100, "Kata kunci pencarian maksimal 100 karakter")
+    .optional(),
   includeInactive: z.string().optional(),
 });
 

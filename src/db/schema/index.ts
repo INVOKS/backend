@@ -17,3 +17,4 @@ export * from "./password-reset-tokens.js";
 export * from "./audit-logs.js";
 export * from "./system-settings.js";
 export * from "./idempotency-requests.js";
+export * from "./ai-usage-logs.js";

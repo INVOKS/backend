@@ -7,6 +7,13 @@ export const updateSystemSettingSchema = z.object({
   description: z.string().trim().max(1000).optional(),
 });
 
+export const aiPolicySettingValueSchema = z.object({
+  maxRequestsPerDay: z
+    .number({ message: "maxRequestsPerDay harus berupa angka" })
+    .int("maxRequestsPerDay harus berupa bilangan bulat")
+    .positive("maxRequestsPerDay harus berupa bilangan bulat positif (minimal 1)"),
+});
+
 export type UpdateSystemSettingInput = z.infer<
   typeof updateSystemSettingSchema
 >;
