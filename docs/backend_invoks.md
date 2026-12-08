@@ -238,7 +238,7 @@ Kolom `status`, `cancelled_at`, `cancelled_by_user_id` untuk slot **ditunda** sa
 ### Tahap 04 — Katalog dan unit barang (selesai)
 
 - **`item_categories`**: id, name (unik), slug (unik), timestamps. Seed **Elektronik** dan **Furnitur**.
-- **`items`** (satu kartu katalog): id, category_id, name, description, specifications (JSON, opsional), image_url (wajib untuk data baru), image_public_id (nullable), is_active, timestamps.
+- **`items`** (satu kartu katalog): id, category_id, name, image_url (wajib untuk data baru), image_public_id (nullable), is_active, timestamps. *(Kolom `description` dan `specifications` di DB dipertahankan nullable tanpa migrasi sebagai deprecated dan tidak dipakai/dikembalikan oleh API.)*
 - **`item_units`** (unit fisik): id, item_id, inventory_code (unik global), condition (`good` / `damaged` / `maintenance`), is_active, notes?, timestamps.
 
 Aturan:
@@ -256,14 +256,14 @@ Aturan:
 | GET | `/api/item-categories` | Login | Daftar kategori |
 | GET | `/api/items` | Login | Filter `categoryId`, `q` (maks. 100 karakter, cari nama barang); admin boleh `?includeInactive=true`; berisi `totalUnits`, `availableUnits`, `borrowedNowUnits`, dan `availableNowUnits` |
 | GET | `/api/items/:id` | Login | Detail dan unit; user hanya melihat unit aktif berkondisi `good`, admin melihat semua unit; menyertakan `totalUnits`, `availableUnits`, `borrowedNowUnits`, dan `availableNowUnits` |
-| POST | `/api/items` | Admin | Multipart: `categoryId`, `name`, `description`, `specifications` (JSON), `units` (JSON array), `image` |
+| POST | `/api/items` | Admin | Multipart: `categoryId`, `name`, `units` (JSON array), `image` |
 | PUT | `/api/items/:id` | Admin | Multipart, parsial; field `units` ditolak 400 |
 | PATCH | `/api/items/:id/archive`, `/unarchive` | Admin | |
 | POST | `/api/items/:id/units` | Admin | **Hanya JSON** (bukan form-data): `{ "units": [ { "inventoryCode": "...", "condition": "good", "notes": "..." } ] }`; sukses 201 |
 | PUT | `/api/item-units/:id` | Admin | `condition`, `isActive`, `notes` (parsial) |
 
 **Perilaku yang sudah diverifikasi:**
-- `specifications` dikembalikan sebagai objek.
+- Field `description` dan `specifications` tidak dikembalikan di response barang (`/api/items`, `/api/items/:id`, `/api/home/favorites`) dan diabaikan secara aman bila dikirim oleh klien lama.
 - `totalUnits` = semua unit aktif; `availableUnits` = unit aktif dan `good`. Keduanya adalah stok fisik (dipakai Mobile), **bukan** ketersediaan per tanggal.
 - `borrowedNowUnits` = jumlah unit aktif milik barang yang saat ini (waktu Jakarta) sedang berada di dalam slot peminjaman aktif (`status = 'booked'`, `returned_at IS NULL`, `start_at <= now < end_at`) **atau** sudah terlambat dikembalikan (`MAX(end_at) < now`, `returned_at IS NULL`). Dihitung maksimal 1 kali per unit meski memiliki banyak peminjaman/slot.
 - `availableNowUnits` = jumlah unit aktif berkondisi `good` yang tidak termasuk `borrowedNowUnits`. Catatan: nilai `borrowedNowUnits` dan `availableNowUnits` bergantung pada waktu saat request dipanggil. Peminjaman `cancelled`/`completed` tidak dihitung.

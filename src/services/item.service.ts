@@ -18,6 +18,17 @@ import type {
   UnitItemInput,
 } from "../validators/item.validator.js";
 
+const itemPublicColumns = {
+  id: items.id,
+  categoryId: items.categoryId,
+  name: items.name,
+  imageUrl: items.imageUrl,
+  imagePublicId: items.imagePublicId,
+  isActive: items.isActive,
+  createdAt: items.createdAt,
+  updatedAt: items.updatedAt,
+};
+
 export async function getItemCategories(): Promise<ItemCategory[]> {
   return await db
     .select()
@@ -48,7 +59,7 @@ export async function getItems(options: ItemFilterOptions = {}) {
   }
 
   const itemList = await db
-    .select()
+    .select(itemPublicColumns)
     .from(items)
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(items.name);
@@ -123,7 +134,7 @@ export async function getItemById(id: number, isAdmin: boolean = false) {
   }
 
   const [item] = await db
-    .select()
+    .select(itemPublicColumns)
     .from(items)
     .where(and(...conditions))
     .limit(1);
@@ -220,8 +231,6 @@ export async function createItem(
         .values({
           categoryId: input.categoryId,
           name: input.name,
-          description: input.description ?? null,
-          specifications: (input.specifications as Record<string, unknown> | null | undefined) ?? null,
           imageUrl,
           imagePublicId,
           isActive: true,
@@ -268,8 +277,6 @@ export async function updateItem(
   const hasItemFields =
     input.categoryId !== undefined ||
     input.name !== undefined ||
-    input.description !== undefined ||
-    input.specifications !== undefined ||
     file !== undefined;
 
   if (!hasItemFields) {
@@ -300,8 +307,6 @@ export async function updateItem(
   const updateData: Record<string, unknown> = {};
   if (input.categoryId !== undefined) updateData.categoryId = input.categoryId;
   if (input.name !== undefined) updateData.name = input.name;
-  if (input.description !== undefined) updateData.description = input.description;
-  if (input.specifications !== undefined) updateData.specifications = input.specifications as any;
   if (newImageUrl !== undefined) updateData.imageUrl = newImageUrl;
   if (newImagePublicId !== undefined) updateData.imagePublicId = newImagePublicId;
 

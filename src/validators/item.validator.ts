@@ -12,55 +12,6 @@ export const unitItemSchema = z.object({
 
 export type UnitItemInput = z.infer<typeof unitItemSchema>;
 
-const descriptionSchema = z
-  .preprocess((val) => {
-    if (typeof val === "string") {
-      const trimmed = val.trim();
-      return trimmed === "" ? null : trimmed;
-    }
-    return val;
-  }, z.string().trim().nullable().optional());
-
-const specificationsSchema = z
-  .preprocess((val) => {
-    if (val === undefined) return undefined;
-    if (val === null) return null;
-    if (typeof val === "string") {
-      const trimmed = val.trim();
-      if (trimmed === "") return null;
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          return "__NOT_AN_OBJECT__";
-        }
-        return parsed;
-      } catch {
-        return "__INVALID_JSON__";
-      }
-    }
-    if (typeof val !== "object" || Array.isArray(val)) {
-      return "__NOT_AN_OBJECT__";
-    }
-    return val;
-  }, z.unknown().superRefine((val, ctx) => {
-    if (val === "__INVALID_JSON__") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Format spesifikasi harus berupa JSON yang valid",
-      });
-      return;
-    }
-    if (val === "__NOT_AN_OBJECT__") {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Format spesifikasi harus berupa objek JSON (bukan array atau nilai primitif)",
-      });
-      return;
-    }
-  }))
-  .optional()
-  .nullable();
-
 const unitsArraySchema = z
   .preprocess((val) => {
     if (typeof val === "string") {
@@ -108,16 +59,12 @@ const unitsArraySchema = z
 export const createItemSchema = z.object({
   categoryId: z.coerce.number().int().positive("ID kategori harus positif"),
   name: z.string().trim().min(1, "Nama barang wajib diisi").max(255),
-  description: descriptionSchema,
-  specifications: specificationsSchema,
   units: unitsArraySchema,
 });
 
 export const updateItemSchema = z.object({
   categoryId: z.coerce.number().int().positive("ID kategori harus positif").optional(),
   name: z.string().trim().min(1, "Nama barang tidak boleh kosong").max(255).optional(),
-  description: descriptionSchema,
-  specifications: specificationsSchema,
 });
 
 export const addUnitsSchema = z.object({

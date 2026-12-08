@@ -20,7 +20,9 @@ export const items = mysqlTable(
       .notNull()
       .references(() => itemCategories.id, { onDelete: "restrict" }),
     name: varchar("name", { length: 255 }).notNull(),
+    /** @deprecated Tidak dipakai lagi di API; dipertahankan nullable di DB tanpa migrasi. */
     description: text("description"),
+    /** @deprecated Tidak dipakai lagi di API; dipertahankan nullable di DB tanpa migrasi. */
     specifications: json("specifications").$type<Record<string, unknown>>(),
     imageUrl: text("image_url").notNull(),
     imagePublicId: varchar("image_public_id", { length: 255 }),
