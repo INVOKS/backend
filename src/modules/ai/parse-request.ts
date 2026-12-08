@@ -12,6 +12,7 @@ import {
 } from "./prompts.js";
 
 export const parsedRequestSchema = z.object({
+  intent: z.enum(["search", "greeting", "reset"]).default("search"),
   participantCount: z.number().int().nullable(),
   date: z.string().nullable(),
   startTime: z.string().nullable(),
@@ -21,6 +22,161 @@ export const parsedRequestSchema = z.object({
 });
 
 export type ParsedRequest = z.infer<typeof parsedRequestSchema>;
+
+const GREETING_PATTERNS =
+  /^(?:halo+|hai+|hi+|hello+|hey+|ass?alam(?:u'?alaikum)?|selamat\s+(?:pagi|siang|sore|malam)|permisi|tes+|test+|p|help|bantuan|menu|makasih|terima\s*kasih|thanks?)(?:\s+invoks|\s+ai|\s+kak|\s+min)?[!?. ]*$/i;
+
+const RESET_PATTERNS =
+  /^(?:ulang(?:i)?|reset|mulai\s+ulang|cari\s+ulang|ganti\s+semua|hapus\s+(?:draft|kriteria)|batal(?:kan)?)(?:[!?. ]*)$/i;
+
+export function detectDirectIntent(text: string): "greeting" | "reset" | null {
+  const trimmed = text.trim();
+  if (RESET_PATTERNS.test(trimmed)) return "reset";
+  if (GREETING_PATTERNS.test(trimmed)) return "greeting";
+  return null;
+}
+
+function addDaysToYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(Date.UTC(y ?? 2026, (m ?? 1) - 1, (d ?? 1) + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+function normalizeHourWithPeriod(rawHour: number, period?: string): number {
+  let h = rawHour;
+  const p = period?.toLowerCase();
+  if (p === "siang" && h >= 1 && h <= 5) h += 12;
+  else if ((p === "sore" || p === "malam") && h >= 1 && h <= 11) h += 12;
+  return h;
+}
+
+/**
+ * Parser heuristik lokal untuk pola sederhana (peserta, hari ini/besok/lusa/tanggal,
+ * rentang jam 07:00-19:00 atau "jam X sampai Y", jenis kegiatan, dan fasilitas).
+ * Dipakai sebagai fallback saat Gemini mengalami gangguan sementara.
+ */
+export function parseUserTextHeuristic(
+  userText: string,
+  todayJakarta: string,
+  dbFacilityNames: string[]
+): ParsedRequest | null {
+  const direct = detectDirectIntent(userText);
+  if (direct) {
+    return {
+      intent: direct,
+      participantCount: null,
+      date: null,
+      startTime: null,
+      endTime: null,
+      activityType: null,
+      facilities: [],
+    };
+  }
+
+  const lower = userText.toLowerCase();
+  let participantCount: number | null = null;
+  let date: string | null = null;
+  let startTime: string | null = null;
+  let endTime: string | null = null;
+  let activityType: ParsedRequest["activityType"] = null;
+  const matchedFacilities: string[] = [];
+
+  // 1. Jumlah peserta
+  const pMatch = lower.match(
+    /(\d{1,4})\s*(?:orang|peserta|org|mahasiswa|mahasiswi|pax)\b/
+  );
+  if (pMatch) {
+    participantCount = Number(pMatch[1]);
+  } else if (/^\s*\d{1,4}\s*$/.test(lower)) {
+    participantCount = Number(lower.trim());
+  }
+
+  // 2. Tanggal sederhana
+  const ymdMatch = lower.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (ymdMatch) {
+    date = ymdMatch[1] ?? null;
+  } else if (/\bhari\s+ini\b/.test(lower)) {
+    date = todayJakarta;
+  } else if (/\bbesok\b/.test(lower)) {
+    date = addDaysToYmd(todayJakarta, 1);
+  } else if (/\blusa\b/.test(lower)) {
+    date = addDaysToYmd(todayJakarta, 2);
+  }
+
+  // 3. Rentang jam: "09:00-11:00", "jam 9 sampai 11", "pukul 09.00 s/d 11.00"
+  const rangeMatch = lower.match(
+    /(?:jam|pukul)?\s*(\d{1,2})(?:[.:](\d{2}))?\s*(?:pagi|siang|sore|malam)?\s*(?:-|–|sampai(?:\s+dengan)?|s\.?d\.?|s\/d|hingga|ke)\s*(?:jam|pukul)?\s*(\d{1,2})(?:[.:](\d{2}))?(?:\s*(pagi|siang|sore|malam))?/
+  );
+  if (rangeMatch) {
+    const rawStart = Number(rangeMatch[1]);
+    const startMin = rangeMatch[2] ?? "00";
+    const rawEnd = Number(rangeMatch[3]);
+    const endMin = rangeMatch[4] ?? "00";
+    const period = rangeMatch[5];
+
+    let sH = normalizeHourWithPeriod(rawStart, period);
+    let eH = normalizeHourWithPeriod(rawEnd, period);
+    if (!period && eH <= sH && eH >= 1 && eH <= 7) {
+      eH += 12;
+    }
+    if (sH >= 0 && sH <= 23 && eH >= 0 && eH <= 23) {
+      startTime = `${String(sH).padStart(2, "0")}:${startMin}`;
+      endTime = `${String(eH).padStart(2, "0")}:${endMin}`;
+    }
+  } else {
+    const singleMatch = lower.match(
+      /(?:jam|pukul)\s*(\d{1,2})(?:[.:](\d{2}))?(?:\s*(pagi|siang|sore|malam))?/
+    );
+    if (singleMatch) {
+      const h = normalizeHourWithPeriod(Number(singleMatch[1]), singleMatch[3]);
+      const min = singleMatch[2] ?? "00";
+      if (h >= 0 && h <= 23) {
+        const formatted = `${String(h).padStart(2, "0")}:${min}`;
+        if (/\bsampai\b|\bselesai\b|\bakhir\b/.test(lower)) {
+          endTime = formatted;
+        } else {
+          startTime = formatted;
+        }
+      }
+    }
+  }
+
+  // 4. Activity type
+  const actMatch = lower.match(/\b(seminar|kuliah|rapat|sidang)\b/);
+  if (actMatch) {
+    activityType = actMatch[1] as ParsedRequest["activityType"];
+  }
+
+  // 5. Fasilitas
+  for (const fac of dbFacilityNames) {
+    if (lower.includes(fac.toLowerCase())) {
+      matchedFacilities.push(fac);
+    }
+  }
+
+  const hasAny =
+    participantCount !== null ||
+    date !== null ||
+    startTime !== null ||
+    endTime !== null ||
+    activityType !== null ||
+    matchedFacilities.length > 0;
+
+  if (!hasAny) return null;
+
+  return {
+    intent: "search",
+    participantCount,
+    date,
+    startTime,
+    endTime,
+    activityType,
+    facilities: matchedFacilities,
+  };
+}
 
 /**
  * Mengambil seluruh daftar nama fasilitas yang ada di database.

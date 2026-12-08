@@ -28,10 +28,77 @@ export interface GenerateJsonParams<T> {
   timeoutMs?: number;
 }
 
+const DEFAULT_GEMINI_TIMEOUT_MS = 12000;
+const RETRY_BACKOFF_MS = 400;
+const MAX_ATTEMPTS = 2;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type GeminiErrorKind =
+  | "timeout"
+  | "rate_limit_429"
+  | "network"
+  | "server_5xx"
+  | "parse_or_schema"
+  | "unknown";
+
+function classifyGeminiError(err: unknown): GeminiErrorKind {
+  if (err instanceof GeminiUnavailableError) {
+    if (
+      err.message.includes("JSON") ||
+      err.message.includes("skema") ||
+      err.message.includes("tidak mengembalikan teks")
+    ) {
+      return "parse_or_schema";
+    }
+  }
+
+  const msg = err instanceof Error ? err.message.toLowerCase() : "";
+  const status =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+
+  if (status === 429 || msg.includes("429") || msg.includes("quota") || msg.includes("resource_exhausted")) {
+    return "rate_limit_429";
+  }
+  if (
+    msg.includes("timeout") ||
+    msg.includes("batas waktu") ||
+    msg.includes("aborterror") ||
+    (err instanceof Error && err.name === "AbortError")
+  ) {
+    return "timeout";
+  }
+  if (status >= 500 && status < 600) {
+    return "server_5xx";
+  }
+  if (/\b50[0234]\b/.test(msg)) {
+    return "server_5xx";
+  }
+  if (
+    msg.includes("fetch failed") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("enotfound") ||
+    msg.includes("eai_again") ||
+    msg.includes("network") ||
+    msg.includes("socket")
+  ) {
+    return "network";
+  }
+  return "unknown";
+}
+
+function isRetryableKind(kind: GeminiErrorKind): boolean {
+  return kind === "timeout" || kind === "network" || kind === "server_5xx";
+}
+
 /**
  * Memanggil Gemini API dengan keluaran JSON terstruktur dan validasi ulang Zod.
- * Menggabungkan timeout SDK (httpOptions.timeout & abortSignal) dengan wrapper withTimeout
- * untuk memastikan eksekusi tidak menggantung.
+ * Mendukung 1x retry otomatis dengan backoff singkat untuk error transient (jaringan/5xx/timeout).
  */
 export async function generateJson<T>(
   params: GenerateJsonParams<T>
@@ -54,85 +121,99 @@ export async function generateJson<T>(
     );
   }
 
-  const defaultTimeout = Number(process.env.GEMINI_TIMEOUT_MS) || 8000;
-  const timeoutMs = params.timeoutMs ?? defaultTimeout;
+  const envTimeout = Number(process.env.GEMINI_TIMEOUT_MS);
+  const timeoutMs =
+    params.timeoutMs ??
+    (Number.isFinite(envTimeout) && envTimeout > 0
+      ? envTimeout
+      : DEFAULT_GEMINI_TIMEOUT_MS);
 
-  const controller = new AbortController();
+  const ai = new GoogleGenAI({ apiKey });
 
-  try {
-    const ai = new GoogleGenAI({ apiKey });
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
 
-    const config: {
-      systemInstruction?: string;
-      temperature: number;
-      responseMimeType: string;
-      abortSignal: AbortSignal;
-    } = {
-      temperature: params.temperature ?? 0.2,
-      responseMimeType: "application/json",
-      abortSignal: controller.signal,
-      ...(params.system ? { systemInstruction: params.system } : {}),
-    };
-
-    // Panggil SDK dengan abortSignal murni dan withTimeout (tanpa menyertakan httpOptions.timeout)
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model,
-        contents: params.prompt,
-        config,
-      }),
-      timeoutMs,
-      "Panggilan ke Gemini melebihi batas waktu (timeout)",
-      () => controller.abort()
-    );
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      throw new GeminiUnavailableError(
-        "Gemini tidak mengembalikan teks respons"
-      );
-    }
-
-    // Parse JSON
-    let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(rawText);
-    } catch (parseErr) {
-      throw new GeminiUnavailableError(
-        "Respons Gemini bukan format JSON yang valid",
-        parseErr
+      const config: {
+        systemInstruction?: string;
+        temperature: number;
+        responseMimeType: string;
+        abortSignal: AbortSignal;
+      } = {
+        temperature: params.temperature ?? 0.2,
+        responseMimeType: "application/json",
+        abortSignal: controller.signal,
+        ...(params.system ? { systemInstruction: params.system } : {}),
+      };
+
+      // Panggil SDK dengan abortSignal murni dan withTimeout (tanpa menyertakan httpOptions.timeout)
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: params.prompt,
+          config,
+        }),
+        timeoutMs,
+        "Panggilan ke Gemini melebihi batas waktu (timeout)",
+        () => controller.abort()
       );
-    }
 
-    // Validasi ulang hasil JSON dengan skema Zod
-    try {
-      return params.schema.parse(parsedJson);
-    } catch (zodErr) {
-      throw new GeminiUnavailableError(
-        "Struktur data JSON dari Gemini tidak sesuai skema",
-        zodErr
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        throw new GeminiUnavailableError(
+          "Gemini tidak mengembalikan teks respons"
+        );
+      }
+
+      // Parse JSON
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch (parseErr) {
+        throw new GeminiUnavailableError(
+          "Respons Gemini bukan format JSON yang valid",
+          parseErr
+        );
+      }
+
+      // Validasi ulang hasil JSON dengan skema Zod
+      try {
+        return params.schema.parse(parsedJson);
+      } catch (zodErr) {
+        throw new GeminiUnavailableError(
+          "Struktur data JSON dari Gemini tidak sesuai skema",
+          zodErr
+        );
+      }
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+
+      const kind = classifyGeminiError(err);
+      const shortMsg =
+        err instanceof Error
+          ? err.message
+          : "Kesalahan tidak diketahui pada SDK Gemini";
+
+      if (attempt < MAX_ATTEMPTS && isRetryableKind(kind)) {
+        console.warn(
+          `[AI] Percobaan ${attempt}/${MAX_ATTEMPTS} gagal (${kind}), mencoba ulang dalam ${RETRY_BACKOFF_MS}ms: ${shortMsg}`
+        );
+        await delay(RETRY_BACKOFF_MS);
+        continue;
+      }
+
+      console.error(
+        `[AI] Gagal memanggil Gemini [${kind}] (percobaan ${attempt}/${MAX_ATTEMPTS}): ${shortMsg}`
       );
-    }
-  } catch (err) {
-    // Error konfigurasi (AppError 500) diteruskan langsung
-    if (err instanceof AppError) {
-      throw err;
-    }
 
-    // Error yang sudah dibungkus GeminiUnavailableError
-    if (err instanceof GeminiUnavailableError) {
-      console.error(`[AI] Gemini unavailable: ${err.message}`);
-      throw err;
+      if (err instanceof GeminiUnavailableError) {
+        throw err;
+      }
+      throw new GeminiUnavailableError(shortMsg, err);
     }
-
-    // Tangani error jaringan, timeout AbortError, quota limit, dll.
-    const shortMsg =
-      err instanceof Error
-        ? err.message
-        : "Kesalahan tidak diketahui pada SDK Gemini";
-
-    // Catat pesan singkat error tanpa mencetak API key atau isi prompt user
-    console.error(`[AI] Gagal memanggil Gemini: ${shortMsg}`);
-    throw new GeminiUnavailableError(shortMsg, err);
   }
+
+  throw new GeminiUnavailableError("Gagal memanggil layanan Gemini");
 }

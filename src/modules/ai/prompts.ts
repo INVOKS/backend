@@ -54,7 +54,11 @@ Aturan Ekstraksi:
 4. Format Tanggal: konversi penyebutan tanggal relatif (seperti "hari ini", "besok", "lusa", "Senin depan", atau "15 Desember") menjadi format "YYYY-MM-DD" dengan mengacu pada tanggal hari ini yang disediakan. Jika tanggal tidak disebut sama sekali, bernilai null.
 5. activityType: hanya boleh salah satu dari ["seminar", "kuliah", "rapat", "sidang"], atau null jika tidak cocok atau tidak disebut.
 6. facilities: array string nama fasilitas yang diminta pengguna yang cocok dengan daftar fasilitas kampus yang disediakan. Jika tidak meminta fasilitas apa pun, kembalikan array kosong [].
-7. Balas HANYA dalam format JSON valid sesuai skema yang diminta.`;
+7. intent:
+   - "greeting" jika teks hanya berupa sapaan, terima kasih, atau pertanyaan umum tanpa menyebut kebutuhan ruangan (contoh: "halo", "hai", "selamat pagi", "bisa bantu apa").
+   - "reset" jika pengguna meminta mengulang atau menghapus kriteria pencarian sebelumnya (contoh: "ulang", "reset", "mulai ulang", "cari ruangan lain dari awal").
+   - "search" untuk semua pesan yang menyebut atau melengkapi kriteria ruangan.
+8. Balas HANYA dalam format JSON valid sesuai skema yang diminta.`;
 
 /**
  * Menyusun prompt untuk ekstraksi teks bebas.
@@ -77,6 +81,7 @@ ${userText}
 
 Format JSON yang wajib dikeluarkan:
 {
+  "intent": "search" | "greeting" | "reset",
   "participantCount": number atau null,
   "date": "YYYY-MM-DD" atau null,
   "startTime": "HH:00" atau null,

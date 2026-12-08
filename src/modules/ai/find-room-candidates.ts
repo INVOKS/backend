@@ -11,6 +11,7 @@ export interface RoomCandidate {
   roomId: number;
   roomCode: string;
   name: string;
+  floor: string;
   buildingName: string;
   capacityMin: number;
   capacityMax: number;
@@ -44,6 +45,7 @@ export async function findRoomCandidates(
       roomId: rooms.id,
       roomCode: rooms.roomCode,
       name: rooms.name,
+      floor: rooms.floor,
       buildingName: buildings.name,
       capacityMin: rooms.capacityMin,
       capacityMax: rooms.capacityMax,

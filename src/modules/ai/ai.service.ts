@@ -21,7 +21,13 @@ import type {
 import { findRoomCandidates } from "./find-room-candidates.js";
 import { scoreRoom, sortScoredRooms, type ScoredRoom } from "./score-room.js";
 import { explainRooms, type RoomExplanationResult } from "./explain.js";
-import { parseUserTextRequest } from "./parse-request.js";
+import {
+  detectDirectIntent,
+  getAvailableFacilityNames,
+  parseUserTextHeuristic,
+  parseUserTextRequest,
+  type ParsedRequest,
+} from "./parse-request.js";
 
 export const MAX_RECOMMENDATIONS = 2;
 const DEFAULT_MAX_ADVANCE_MONTHS = 12;
@@ -33,6 +39,7 @@ export interface RecommendationItem {
   roomId: number;
   roomCode: string;
   name: string;
+  floor: string;
   buildingName: string;
   capacityMin: number;
   capacityMax: number;
@@ -42,6 +49,7 @@ export interface RecommendationItem {
   note: string;
   explanation: string;
   explanationSource: "ai" | "template";
+  availabilityStatus: "available";
 }
 
 export interface UnderstoodParameters {
@@ -73,6 +81,7 @@ export type AIChatResponseData =
       status: "no_match";
       message: string;
       understood?: UnderstoodParameters;
+      draft?: DraftState;
     }
   | {
       status: "need_more_info";
@@ -191,6 +200,7 @@ function buildRecommendationItems(
       roomId: item.roomId,
       roomCode: item.roomCode,
       name: item.name,
+      floor: item.floor,
       buildingName: item.buildingName,
       capacityMin: item.capacityMin,
       capacityMax: item.capacityMax,
@@ -200,6 +210,7 @@ function buildRecommendationItems(
       note: item.note,
       explanation: expResult?.explanation || formattedFallback,
       explanationSource: expResult?.explanationSource || "template",
+      availabilityStatus: "available",
     };
   });
 }
@@ -267,8 +278,15 @@ async function processFormChat(
   if (candidates.length === 0) {
     return {
       status: "no_match",
-      message:
-        "Tidak ada ruangan kosong yang cocok dengan kriteria kapasitas dan jadwal yang diminta.",
+      message: `Tidak ada ruangan kosong untuk ${input.participantCount} peserta pada ${input.date} pukul ${input.startTime}–${input.endTime}. Anda dapat mencoba menggeser jam/tanggal atau menyesuaikan jumlah peserta.`,
+      understood: {
+        participantCount: input.participantCount,
+        date: input.date,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        activityType: input.activityType ?? null,
+        facilities: [],
+      },
     };
   }
 
@@ -336,22 +354,137 @@ async function processTextChat(
   return result;
 }
 
+function createEmptyDraft(): DraftState {
+  return {
+    participantCount: null,
+    date: null,
+    startTime: null,
+    endTime: null,
+    activityType: null,
+    facilities: [],
+  };
+}
+
+function normalizeDraft(draft?: TextModeInput["draft"]): DraftState {
+  return {
+    participantCount: draft?.participantCount ?? null,
+    date: draft?.date ?? null,
+    startTime: draft?.startTime ?? null,
+    endTime: draft?.endTime ?? null,
+    activityType: draft?.activityType ?? null,
+    facilities: draft?.facilities ?? [],
+  };
+}
+
+function hasPartialDraft(draft?: TextModeInput["draft"]): boolean {
+  if (!draft) return false;
+  return (
+    draft.participantCount != null ||
+    draft.date != null ||
+    draft.startTime != null ||
+    draft.endTime != null ||
+    draft.activityType != null ||
+    (Array.isArray(draft.facilities) && draft.facilities.length > 0)
+  );
+}
+
+function buildMissingFields(d: DraftState): string[] {
+  const missing: string[] = [];
+  if (!d.participantCount) missing.push("participantCount");
+  if (!d.date) missing.push("date");
+  if (!d.startTime) missing.push("startTime");
+  if (!d.endTime) missing.push("endTime");
+  return missing;
+}
+
 async function executeTextChatPipeline(
   input: TextModeInput
 ): Promise<AIChatResponseData> {
-  // 1. Panggil Gemini untuk mengekstrak parameter dari teks pengguna
-  let parsed;
+  const today = getTodayJakartaDateString();
+  const existingDraft = normalizeDraft(input.draft);
+
+  // 0. Tangani sapaan atau permintaan reset secara langsung tanpa menghabiskan kuota Gemini
+  const directIntent = detectDirectIntent(input.text);
+  if (directIntent === "reset") {
+    const emptyDraft = createEmptyDraft();
+    return {
+      status: "need_more_info",
+      missing: buildMissingFields(emptyDraft),
+      message:
+        'Baik, kriteria pencarian sudah direset. Silakan ceritakan kebutuhan ruangan baru Anda (contoh: "Rapat 20 orang besok jam 09:00 sampai 11:00").',
+      draft: emptyDraft,
+    };
+  }
+  if (directIntent === "greeting") {
+    return {
+      status: "need_more_info",
+      missing: buildMissingFields(existingDraft),
+      message:
+        'Halo! Saya INVOKS AI, siap membantu mencarikan ruangan yang tersedia. Sebutkan kebutuhan Anda, misalnya: "Rapat 20 orang besok jam 09:00 sampai 11:00 butuh proyektor".',
+      draft: existingDraft,
+    };
+  }
+
+  // 1. Panggil Gemini untuk mengekstrak parameter dari teks pengguna (dengan fallback heuristik bila draft sudah terisi sebagian)
+  let parsed: ParsedRequest;
   try {
     parsed = await parseUserTextRequest(input.text);
   } catch (err) {
-    // Jika Gemini gagal, timeout, atau kuota habis: HTTP 200 ai_unavailable (bukan 500)
-    console.error(
-      `[AI] Gagal mengekstrak teks user via Gemini: ${err instanceof Error ? err.message : "Unknown error"}`
-    );
+    const partial = hasPartialDraft(input.draft);
+    if (partial) {
+      const dbFacilityNames = await getAvailableFacilityNames().catch(() => []);
+      const heuristic = parseUserTextHeuristic(input.text, today, dbFacilityNames);
+      if (heuristic) {
+        console.warn(
+          `[AI] Gemini gagal, menggunakan parser heuristik lokal untuk melengkapi draft.`
+        );
+        parsed = heuristic;
+      } else {
+        console.error(
+          `[AI] Gagal mengekstrak teks user via Gemini (heuristik tidak cocok): ${err instanceof Error ? err.message : "Unknown error"}`
+        );
+        return {
+          status: "ai_unavailable",
+          message:
+            "Layanan asisten AI sedang tidak tersedia. Silakan gunakan formulir manual untuk mencari rekomendasi ruangan.",
+        };
+      }
+    } else {
+      console.error(
+        `[AI] Gagal mengekstrak teks user via Gemini: ${err instanceof Error ? err.message : "Unknown error"}`
+      );
+      return {
+        status: "ai_unavailable",
+        message:
+          "Layanan asisten AI sedang tidak tersedia. Silakan gunakan formulir manual untuk mencari rekomendasi ruangan.",
+      };
+    }
+  }
+
+  if (parsed.intent === "reset") {
+    const emptyDraft = createEmptyDraft();
     return {
-      status: "ai_unavailable",
+      status: "need_more_info",
+      missing: buildMissingFields(emptyDraft),
       message:
-        "Layanan asisten AI sedang tidak tersedia. Silakan gunakan formulir manual untuk mencari rekomendasi ruangan.",
+        'Baik, kriteria pencarian sudah direset. Silakan ceritakan kebutuhan ruangan baru Anda (contoh: "Rapat 20 orang besok jam 09:00 sampai 11:00").',
+      draft: emptyDraft,
+    };
+  }
+
+  if (
+    parsed.intent === "greeting" &&
+    parsed.participantCount === null &&
+    parsed.date === null &&
+    parsed.startTime === null &&
+    parsed.endTime === null
+  ) {
+    return {
+      status: "need_more_info",
+      missing: buildMissingFields(existingDraft),
+      message:
+        'Halo! Saya INVOKS AI, siap membantu mencarikan ruangan yang tersedia. Sebutkan kebutuhan Anda, misalnya: "Rapat 20 orang besok jam 09:00 sampai 11:00 butuh proyektor".',
+      draft: existingDraft,
     };
   }
 
@@ -361,37 +494,22 @@ async function executeTextChatPipeline(
     participantCount:
       parsed.participantCount !== null
         ? parsed.participantCount
-        : (input.draft?.participantCount ?? null),
-    date:
-      parsed.date !== null ? parsed.date : (input.draft?.date ?? null),
+        : existingDraft.participantCount,
+    date: parsed.date !== null ? parsed.date : existingDraft.date,
     startTime:
-      parsed.startTime !== null
-        ? parsed.startTime
-        : (input.draft?.startTime ?? null),
-    endTime:
-      parsed.endTime !== null
-        ? parsed.endTime
-        : (input.draft?.endTime ?? null),
+      parsed.startTime !== null ? parsed.startTime : existingDraft.startTime,
+    endTime: parsed.endTime !== null ? parsed.endTime : existingDraft.endTime,
     activityType:
       parsed.activityType !== null
         ? parsed.activityType
-        : (input.draft?.activityType ?? null),
+        : existingDraft.activityType,
     facilities:
       parsed.facilities.length > 0
         ? parsed.facilities
-        : (input.draft?.facilities ?? []),
+        : existingDraft.facilities,
   };
 
-  const today = getTodayJakartaDateString();
-
-  const getMissingFields = (d: DraftState): string[] => {
-    const missing: string[] = [];
-    if (!d.participantCount) missing.push("participantCount");
-    if (!d.date) missing.push("date");
-    if (!d.startTime) missing.push("startTime");
-    if (!d.endTime) missing.push("endTime");
-    return missing;
-  };
+  const getMissingFields = buildMissingFields;
 
   // 3. Evaluasi Kasus Tidak Valid & Bersihkan Field yang Bermasalah pada Draft
 
@@ -610,9 +728,9 @@ async function executeTextChatPipeline(
   if (candidates.length === 0) {
     return {
       status: "no_match",
-      message:
-        "Tidak ada ruangan kosong yang cocok dengan kriteria kapasitas dan jadwal yang diminta.",
+      message: `Tidak ada ruangan kosong untuk ${participantCount} peserta pada ${date} pukul ${startTime}–${endTime}. Anda dapat mencoba menggeser jam/tanggal atau menyesuaikan jumlah peserta.`,
       understood,
+      draft: mergedDraft,
     };
   }
 

@@ -621,6 +621,13 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
   - Jika item dengan hitungan > 0 kurang dari `limit`, sisanya diisi dari entitas aktif lain dengan hitungan `0` (urut nama).
 - **Response:** `{ success, message, data: { rooms: [...], items: [...] } }` dengan bentuk elemen identik `GET /api/rooms` + `bookingCount` dan `GET /api/items` + `borrowCount`.
 
+### Tahap 10 — INVOKS AI (`POST /api/ai/chat`)
+
+- **Endpoint:** `POST /api/ai/chat` (wajib login; mendukung `mode: "form"` dan `mode: "text"` dengan `draft` opsional).
+- **Resiliensi Gemini:** `generateJson()` memakai default timeout `12000` ms (`GEMINI_TIMEOUT_MS`) dan 1x retry otomatis (`400` ms backoff) untuk error jaringan, `5xx`, atau timeout. Bila `mode: "text"` gagal memanggil Gemini saat `draft` sudah terisi sebagian, sistem mencoba parser heuristik lokal sebelum mengembalikan `status: "ai_unavailable"`.
+- **Alur Percakapan:** sapaan awal dibalas ramah beserta contoh format; mendukung intent reset (`"ulang"`, `"reset"`); pada hasil `no_match`, `draft` tetap dikembalikan disertai saran pelonggaran jadwal/kapasitas.
+- **Data Rekomendasi (`RecommendationItem`):** menyertakan `floor` dan `availabilityStatus: "available"` (terkonfirmasi bebas bentrok pada slot yang diminta) secara aditif di samping `roomId`, `roomCode`, `name`, `buildingName`, `capacityMin`, `capacityMax`, `imageUrl`, `facilities`, `reasons`, `note`, `explanation`, dan `explanationSource`.
+
 ## 6. Relasi Inti
 
 | Parent | Child | Jenis |
