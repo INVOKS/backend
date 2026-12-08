@@ -1,4 +1,4 @@
-import { eq, and, inArray, gte, lte, desc, asc, isNull } from "drizzle-orm";
+import { eq, and, inArray, gte, lte, desc, asc, isNull, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   itemBorrowings,
@@ -1024,6 +1024,80 @@ async function checkUnitOverdue(unitId: number): Promise<boolean> {
     }
   }
   return false;
+}
+
+export interface ItemBorrowedNowCount {
+  borrowedNowUnits: number;
+  borrowedGoodNowUnits: number;
+}
+
+/**
+ * Menghitung jumlah unit aktif yang sedang dipinjam saat ini (di dalam slot aktif
+ * start_at <= now < end_at ATAU terlambat dengan MAX(end_at) < now dan belum kembali)
+ * untuk sejumlah item dalam satu query agregat. Setiap unit dihitung maksimal 1 kali.
+ */
+export async function getBorrowedNowCountsByItemIds(
+  itemIds: number[]
+): Promise<Map<number, ItemBorrowedNowCount>> {
+  const resultMap = new Map<number, ItemBorrowedNowCount>();
+  if (itemIds.length === 0) {
+    return resultMap;
+  }
+
+  const nowJakarta = getNowJakartaString();
+
+  const activeBorrowedUnitsSq = db
+    .select({
+      itemId: itemUnits.itemId,
+      itemUnitId: itemBorrowingUnits.itemUnitId,
+      condition: itemUnits.condition,
+    })
+    .from(itemBorrowingUnits)
+    .innerJoin(itemUnits, eq(itemBorrowingUnits.itemUnitId, itemUnits.id))
+    .innerJoin(
+      itemBorrowings,
+      eq(itemBorrowingUnits.itemBorrowingId, itemBorrowings.id)
+    )
+    .innerJoin(
+      itemBorrowingSlots,
+      eq(itemBorrowingSlots.itemBorrowingUnitId, itemBorrowingUnits.id)
+    )
+    .where(
+      and(
+        inArray(itemUnits.itemId, itemIds),
+        eq(itemUnits.isActive, true),
+        eq(itemBorrowings.status, "booked"),
+        isNull(itemBorrowingUnits.returnedAt)
+      )
+    )
+    .groupBy(
+      itemBorrowingUnits.id,
+      itemUnits.itemId,
+      itemBorrowingUnits.itemUnitId,
+      itemUnits.condition
+    )
+    .having(
+      sql`MAX(${itemBorrowingSlots.endAt}) < ${nowJakarta} OR SUM(CASE WHEN ${itemBorrowingSlots.startAt} <= ${nowJakarta} AND ${itemBorrowingSlots.endAt} > ${nowJakarta} THEN 1 ELSE 0 END) > 0`
+    )
+    .as("active_borrowed_units");
+
+  const rows = await db
+    .select({
+      itemId: activeBorrowedUnitsSq.itemId,
+      borrowedNowUnits: sql<number>`COUNT(DISTINCT ${activeBorrowedUnitsSq.itemUnitId})`,
+      borrowedGoodNowUnits: sql<number>`COUNT(DISTINCT CASE WHEN ${activeBorrowedUnitsSq.condition} = 'good' THEN ${activeBorrowedUnitsSq.itemUnitId} END)`,
+    })
+    .from(activeBorrowedUnitsSq)
+    .groupBy(activeBorrowedUnitsSq.itemId);
+
+  for (const row of rows) {
+    resultMap.set(row.itemId, {
+      borrowedNowUnits: Number(row.borrowedNowUnits ?? 0),
+      borrowedGoodNowUnits: Number(row.borrowedGoodNowUnits ?? 0),
+    });
+  }
+
+  return resultMap;
 }
 
 export async function getItemUnitAvailabilityByDate(

@@ -8,6 +8,7 @@ import { AppError } from "../utils/app-error.js";
 import { escapeLikePattern } from "../utils/like.js";
 import { uploadImage, deleteImage } from "./storage.service.js";
 import { recordAuditLog } from "./audit-log.service.js";
+import { getBorrowedNowCountsByItemIds } from "./item-borrowing.service.js";
 import type {
   CreateItemInput,
   UpdateItemInput,
@@ -59,23 +60,24 @@ export async function getItems(options: ItemFilterOptions = {}) {
   const categoryIds = [...new Set(itemList.map((i) => i.categoryId))];
   const itemIds = itemList.map((i) => i.id);
 
-  // Ambil data kategori terkait tanpa relational query (with:)
-  const categoryList = await db
-    .select()
-    .from(itemCategories)
-    .where(inArray(itemCategories.id, categoryIds));
+  // Ambil data kategori terkait, unit, dan ringkasan sedang dipinjam saat ini secara paralel
+  const [categoryList, allUnits, borrowedNowMap] = await Promise.all([
+    db
+      .select()
+      .from(itemCategories)
+      .where(inArray(itemCategories.id, categoryIds)),
+    db
+      .select({
+        itemId: itemUnits.itemId,
+        isActive: itemUnits.isActive,
+        condition: itemUnits.condition,
+      })
+      .from(itemUnits)
+      .where(inArray(itemUnits.itemId, itemIds)),
+    getBorrowedNowCountsByItemIds(itemIds),
+  ]);
 
   const categoryMap = new Map(categoryList.map((c) => [c.id, c]));
-
-  // Ambil seluruh unit untuk menghitung totalUnits dan availableUnits
-  const allUnits = await db
-    .select({
-      itemId: itemUnits.itemId,
-      isActive: itemUnits.isActive,
-      condition: itemUnits.condition,
-    })
-    .from(itemUnits)
-    .where(inArray(itemUnits.itemId, itemIds));
 
   const totalUnitsMap = new Map<number, number>();
   const availableUnitsMap = new Map<number, number>();
@@ -92,12 +94,25 @@ export async function getItems(options: ItemFilterOptions = {}) {
     }
   }
 
-  return itemList.map((item) => ({
-    ...item,
-    category: categoryMap.get(item.categoryId) ?? null,
-    totalUnits: totalUnitsMap.get(item.id) || 0,
-    availableUnits: availableUnitsMap.get(item.id) || 0,
-  }));
+  return itemList.map((item) => {
+    const totalUnits = totalUnitsMap.get(item.id) || 0;
+    const availableUnits = availableUnitsMap.get(item.id) || 0;
+    const borrowedCounts = borrowedNowMap.get(item.id);
+    const borrowedNowUnits = borrowedCounts?.borrowedNowUnits ?? 0;
+    const availableNowUnits = Math.max(
+      0,
+      availableUnits - (borrowedCounts?.borrowedGoodNowUnits ?? 0)
+    );
+
+    return {
+      ...item,
+      category: categoryMap.get(item.categoryId) ?? null,
+      totalUnits,
+      availableUnits,
+      borrowedNowUnits,
+      availableNowUnits,
+    };
+  });
 }
 
 export async function getItemById(id: number, isAdmin: boolean = false) {
@@ -117,23 +132,32 @@ export async function getItemById(id: number, isAdmin: boolean = false) {
     throw new AppError(404, "Barang tidak ditemukan atau tidak aktif");
   }
 
-  const [category] = await db
-    .select()
-    .from(itemCategories)
-    .where(eq(itemCategories.id, item.categoryId))
-    .limit(1);
+  const [categoryRows, allUnits, borrowedNowMap] = await Promise.all([
+    db
+      .select()
+      .from(itemCategories)
+      .where(eq(itemCategories.id, item.categoryId))
+      .limit(1),
+    db
+      .select()
+      .from(itemUnits)
+      .where(eq(itemUnits.itemId, item.id))
+      .orderBy(itemUnits.inventoryCode),
+    getBorrowedNowCountsByItemIds([item.id]),
+  ]);
 
-  // Ambil semua unit untuk perhitungan ringkasan stok
-  const allUnits = await db
-    .select()
-    .from(itemUnits)
-    .where(eq(itemUnits.itemId, item.id))
-    .orderBy(itemUnits.inventoryCode);
+  const category = categoryRows[0];
 
   const totalUnits = allUnits.filter((u) => u.isActive).length;
   const availableUnits = allUnits.filter(
     (u) => u.isActive && u.condition === "good"
   ).length;
+  const borrowedCounts = borrowedNowMap.get(item.id);
+  const borrowedNowUnits = borrowedCounts?.borrowedNowUnits ?? 0;
+  const availableNowUnits = Math.max(
+    0,
+    availableUnits - (borrowedCounts?.borrowedGoodNowUnits ?? 0)
+  );
 
   // Filter unit yang ditampilkan: user biasa hanya melihat unit aktif dengan condition 'good'
   const units = isAdmin
@@ -145,6 +169,8 @@ export async function getItemById(id: number, isAdmin: boolean = false) {
     category: category ?? null,
     totalUnits,
     availableUnits,
+    borrowedNowUnits,
+    availableNowUnits,
     units,
   };
 }

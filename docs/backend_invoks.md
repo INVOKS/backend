@@ -254,8 +254,8 @@ Aturan:
 | Method | Path | Akses | Keterangan |
 |---|---|---|---|
 | GET | `/api/item-categories` | Login | Daftar kategori |
-| GET | `/api/items` | Login | Filter `categoryId`, `q` (maks. 100 karakter, cari nama barang); admin boleh `?includeInactive=true`; berisi `totalUnits` dan `availableUnits` |
-| GET | `/api/items/:id` | Login | Detail dan unit; user hanya melihat unit aktif berkondisi `good`, admin melihat semua unit |
+| GET | `/api/items` | Login | Filter `categoryId`, `q` (maks. 100 karakter, cari nama barang); admin boleh `?includeInactive=true`; berisi `totalUnits`, `availableUnits`, `borrowedNowUnits`, dan `availableNowUnits` |
+| GET | `/api/items/:id` | Login | Detail dan unit; user hanya melihat unit aktif berkondisi `good`, admin melihat semua unit; menyertakan `totalUnits`, `availableUnits`, `borrowedNowUnits`, dan `availableNowUnits` |
 | POST | `/api/items` | Admin | Multipart: `categoryId`, `name`, `description`, `specifications` (JSON), `units` (JSON array), `image` |
 | PUT | `/api/items/:id` | Admin | Multipart, parsial; field `units` ditolak 400 |
 | PATCH | `/api/items/:id/archive`, `/unarchive` | Admin | |
@@ -264,7 +264,9 @@ Aturan:
 
 **Perilaku yang sudah diverifikasi:**
 - `specifications` dikembalikan sebagai objek.
-- `totalUnits` = semua unit aktif; `availableUnits` = unit aktif dan `good`. Ini stok fisik, **bukan** ketersediaan per tanggal (Tahap 05 menghitungnya dari jadwal).
+- `totalUnits` = semua unit aktif; `availableUnits` = unit aktif dan `good`. Keduanya adalah stok fisik (dipakai Mobile), **bukan** ketersediaan per tanggal.
+- `borrowedNowUnits` = jumlah unit aktif milik barang yang saat ini (waktu Jakarta) sedang berada di dalam slot peminjaman aktif (`status = 'booked'`, `returned_at IS NULL`, `start_at <= now < end_at`) **atau** sudah terlambat dikembalikan (`MAX(end_at) < now`, `returned_at IS NULL`). Dihitung maksimal 1 kali per unit meski memiliki banyak peminjaman/slot.
+- `availableNowUnits` = jumlah unit aktif berkondisi `good` yang tidak termasuk `borrowedNowUnits`. Catatan: nilai `borrowedNowUnits` dan `availableNowUnits` bergantung pada waktu saat request dipanggil. Peminjaman `cancelled`/`completed` tidak dihitung.
 - PUT parsial: field yang tidak dikirim tidak berubah.
 - Semua PUT update (barang, unit barang, gedung, ruangan, fasilitas) menolak request tanpa data dengan 400 "Tidak ada data yang diubah". Pengecekan berjalan setelah cek 404 dan sebelum upload foto.
 - `PUT /api/items/:id` yang berisi field `units` ditolak 400; gunakan `POST /api/items/:id/units`.
@@ -660,7 +662,7 @@ File terkait: `src/config/cloudinary.ts`, `src/services/storage.service.ts`, `sr
 - **Waktu booking:** kirim tiap slot satu jam (`startAt` berformat `YYYY-MM-DDTHH:mm`). Tampilan boleh menggabungkan slot berurutan (misalnya 13.00 - 17.00), tetapi request tetap per jam. Ambil jam langsung dari teks respons (`substring`) agar tidak bergantung zona waktu perangkat, dan konversi `createdAt` (UTC) ke WIB.
 - **Warna kalender bulanan:** `open` (putih), `limited` (kuning), `full` (merah), `past` (abu/nonaktif). Slot abu di layar pilih jam berarti `booked` atau `past`.
 - **Alamat backend di emulator Android:** `10.0.2.2` (bukan `localhost`).
-- **Barang:** `PUT /api/items/:id` bersifat parsial dan menolak field `units`; unit baru ditambah lewat `POST /api/items/:id/units` dengan body JSON (bukan form-data). `availableUnits` adalah stok fisik, bukan ketersediaan per tanggal.
+- **Barang:** `PUT /api/items/:id` bersifat parsial dan menolak field `units`; unit baru ditambah lewat `POST /api/items/:id/units` dengan body JSON (bukan form-data). `availableUnits` adalah stok fisik; untuk tampilan Web Admin berbasis waktu saat ini tersedia `borrowedNowUnits` dan `availableNowUnits` (keduanya bergantung waktu request), sedangkan ketersediaan per tanggal tetap lewat `/api/item-units/:id/availability`.
 
 ## 9. Perbaikan Opsional (belum dikerjakan)
 
