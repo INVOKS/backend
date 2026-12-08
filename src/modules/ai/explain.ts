@@ -44,6 +44,20 @@ export async function explainRooms(
     return text.endsWith(".") ? text : `${text}.`;
   };
 
+  // Jika seluruh kandidat sudah memiliki alasan deterministik yang mencukupi (>= 1 alasan),
+  // langsung gunakan template agar latensi tetap rendah tanpa panggilan Gemini tambahan.
+  const allReasonsSufficient = rooms.every((room) => room.reasons.length >= 1);
+  if (allReasonsSufficient) {
+    for (const room of rooms) {
+      resultMap.set(room.roomId, {
+        roomId: room.roomId,
+        explanation: getTemplateExplanation(room),
+        explanationSource: "template",
+      });
+    }
+    return resultMap;
+  }
+
   try {
     const prompt = buildExplainPrompt(rooms);
     const aiResult = await generateJson({

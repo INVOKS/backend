@@ -12,7 +12,7 @@ import {
 } from "./prompts.js";
 
 export const parsedRequestSchema = z.object({
-  intent: z.enum(["search", "greeting", "reset"]).default("search"),
+  intent: z.enum(["search", "greeting", "reset", "out_of_scope"]).default("search"),
   participantCount: z.number().int().nullable(),
   date: z.string().nullable(),
   startTime: z.string().nullable(),
@@ -29,11 +29,41 @@ const GREETING_PATTERNS =
 const RESET_PATTERNS =
   /^(?:ulang(?:i)?|reset|mulai\s+ulang|cari\s+ulang|ganti\s+semua|hapus\s+(?:draft|kriteria)|batal(?:kan)?)(?:[!?. ]*)$/i;
 
-export function detectDirectIntent(text: string): "greeting" | "reset" | null {
+const ROOM_CONTEXT_PATTERN =
+  /\b(?:ruang(?:an)?|kelas|aula|lab(?:oratorium)?|seminar|kuliah|rapat|sidang)\b/i;
+
+const OUT_OF_SCOPE_PATTERN =
+  /\b(?:barang|inventaris|stok\s+barang|peminjaman\s+barang|rekomendasi\s+barang|selain\s+ruangan|bisa\s+apa\s*(?:aja|saja)?|fitur\s+lain)\b/i;
+
+export function detectDirectIntent(
+  text: string
+): "greeting" | "reset" | "out_of_scope" | null {
   const trimmed = text.trim();
   if (RESET_PATTERNS.test(trimmed)) return "reset";
+  if (OUT_OF_SCOPE_PATTERN.test(trimmed) && !ROOM_CONTEXT_PATTERN.test(trimmed)) {
+    return "out_of_scope";
+  }
   if (GREETING_PATTERNS.test(trimmed)) return "greeting";
   return null;
+}
+
+const COMPLEX_PARSE_PATTERN =
+  /\b(?:senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember|depan|lalu|kemarin|pekan|bulan|bukan|kecuali|selain|jangan|tidak\s+jadi|atau)\b/i;
+
+/**
+ * Fast-path parser lokal untuk input slot yang jelas & sederhana
+ * (mis. "rapat 20 orang", "lusa", "jam 09:00 sampai 11:00", "rapat 20 orang lusa jam 09:00-11:00")
+ * agar tidak perlu memanggil Gemini.
+ */
+export function tryParseUserTextFast(
+  userText: string,
+  todayJakarta: string,
+  dbFacilityNames: string[]
+): ParsedRequest | null {
+  if (COMPLEX_PARSE_PATTERN.test(userText)) {
+    return null;
+  }
+  return parseUserTextHeuristic(userText, todayJakarta, dbFacilityNames);
 }
 
 function addDaysToYmd(ymd: string, deltaDays: number): string {

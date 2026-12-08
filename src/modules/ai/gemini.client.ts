@@ -28,8 +28,8 @@ export interface GenerateJsonParams<T> {
   timeoutMs?: number;
 }
 
-const DEFAULT_GEMINI_TIMEOUT_MS = 12000;
-const RETRY_BACKOFF_MS = 400;
+const DEFAULT_GEMINI_TIMEOUT_MS = 5000;
+const RETRY_BACKOFF_MS = 250;
 const MAX_ATTEMPTS = 2;
 
 function delay(ms: number): Promise<void> {

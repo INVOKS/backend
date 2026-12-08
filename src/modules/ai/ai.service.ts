@@ -26,6 +26,7 @@ import {
   getAvailableFacilityNames,
   parseUserTextHeuristic,
   parseUserTextRequest,
+  tryParseUserTextFast,
   type ParsedRequest,
 } from "./parse-request.js";
 
@@ -237,6 +238,7 @@ async function processFormChat(
   userId: number,
   input: FormModeInput
 ): Promise<AIChatResponseData> {
+  const tStart = performance.now();
   const maxAdvanceMonths = await getMaxAdvanceMonths();
   if (getMonthDifferenceFromNowJakarta(input.date.slice(0, 7)) > maxAdvanceMonths) {
     throw new AppError(
@@ -270,12 +272,17 @@ async function processFormChat(
   }
 
   // 1. Cari kandidat ruangan kosong
+  const tDbStart = performance.now();
   const candidates = await findRoomCandidates(
     input.participantCount,
     reqSlots
   );
+  const dbMs = Math.round(performance.now() - tDbStart);
 
   if (candidates.length === 0) {
+    console.info(
+      `[AI] Timing mode=form status=no_match db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "no_match",
       message: `Tidak ada ruangan kosong untuk ${input.participantCount} peserta pada ${input.date} pukul ${input.startTime}–${input.endTime}. Anda dapat mencoba menggeser jam/tanggal atau menyesuaikan jumlah peserta.`,
@@ -305,6 +312,7 @@ async function processFormChat(
   const limitExceeded = await isAiDailyLimitExceeded(userId);
   let explanations: Map<number, RoomExplanationResult> | null = null;
 
+  const tExplainStart = performance.now();
   if (!limitExceeded) {
     const explainInputs = topCandidates.map((c) => ({
       roomId: c.roomId,
@@ -316,9 +324,13 @@ async function processFormChat(
     explanations = await explainRooms(explainInputs);
     await recordAiUsageLog({ userId, mode: "form", status: "ok" });
   }
+  const explainMs = Math.round(performance.now() - tExplainStart);
 
   // 6. Susun hasil rekomendasi lengkap
   const recommendations = buildRecommendationItems(topCandidates, explanations);
+  console.info(
+    `[AI] Timing mode=form status=ok db=${dbMs}ms explain=${explainMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
 
   return {
     status: "ok",
@@ -397,16 +409,30 @@ function buildMissingFields(d: DraftState): string[] {
   return missing;
 }
 
+function buildOutOfScopeMessage(userText: string): string {
+  const mentionsItems = /\b(?:barang|inventaris|alat|stok|pinjam\s+barang)\b/i.test(
+    userText
+  );
+  if (mentionsItems) {
+    return 'Saat ini INVOKS AI khusus membantu merekomendasikan ruangan yang tersedia, belum untuk rekomendasi atau peminjaman barang. Untuk kebutuhan barang, silakan gunakan menu Peminjaman Barang. Jika ingin mencari ruangan, sebutkan kebutuhan Anda (misalnya: "Rapat 20 orang besok jam 09:00-11:00").';
+  }
+  return 'Saat ini INVOKS AI khusus membantu mencarikan rekomendasi ruangan kampus yang tersedia. Jika Anda ingin mencari ruangan, sebutkan jumlah peserta, tanggal, dan jam yang diinginkan (misalnya: "Rapat 20 orang besok jam 09:00-11:00").';
+}
+
 async function executeTextChatPipeline(
   input: TextModeInput
 ): Promise<AIChatResponseData> {
+  const tStart = performance.now();
   const today = getTodayJakartaDateString();
   const existingDraft = normalizeDraft(input.draft);
 
-  // 0. Tangani sapaan atau permintaan reset secara langsung tanpa menghabiskan kuota Gemini
+  // 0. Tangani sapaan, reset, atau pertanyaan luar cakupan secara langsung tanpa Gemini
   const directIntent = detectDirectIntent(input.text);
   if (directIntent === "reset") {
     const emptyDraft = createEmptyDraft();
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_reset) total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "need_more_info",
       missing: buildMissingFields(emptyDraft),
@@ -415,7 +441,21 @@ async function executeTextChatPipeline(
       draft: emptyDraft,
     };
   }
+  if (directIntent === "out_of_scope") {
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_out_of_scope) total=${Math.round(performance.now() - tStart)}ms`
+    );
+    return {
+      status: "need_more_info",
+      missing: buildMissingFields(existingDraft),
+      message: buildOutOfScopeMessage(input.text),
+      draft: existingDraft,
+    };
+  }
   if (directIntent === "greeting") {
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_greeting) total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "need_more_info",
       missing: buildMissingFields(existingDraft),
@@ -425,23 +465,31 @@ async function executeTextChatPipeline(
     };
   }
 
-  // 1. Panggil Gemini untuk mengekstrak parameter dari teks pengguna (dengan fallback heuristik bila draft sudah terisi sebagian)
-  let parsed: ParsedRequest;
-  try {
-    parsed = await parseUserTextRequest(input.text);
-  } catch (err) {
-    const partial = hasPartialDraft(input.draft);
-    if (partial) {
-      const dbFacilityNames = await getAvailableFacilityNames().catch(() => []);
+  // 1. Coba fast-path lokal untuk pola slot sederhana; panggil Gemini hanya bila perlu
+  const tParseStart = performance.now();
+  let parseSource = "fast_local";
+  const dbFacilityNames = await getAvailableFacilityNames().catch(() => []);
+  let parsed: ParsedRequest | null = tryParseUserTextFast(
+    input.text,
+    today,
+    dbFacilityNames
+  );
+
+  if (!parsed) {
+    parseSource = "gemini";
+    try {
+      parsed = await parseUserTextRequest(input.text);
+    } catch (err) {
       const heuristic = parseUserTextHeuristic(input.text, today, dbFacilityNames);
       if (heuristic) {
+        parseSource = "heuristic_fallback";
         console.warn(
-          `[AI] Gemini gagal, menggunakan parser heuristik lokal untuk melengkapi draft.`
+          `[AI] Gemini gagal (${hasPartialDraft(input.draft) ? "melengkapi draft" : "turn awal"}), menggunakan parser heuristik lokal.`
         );
         parsed = heuristic;
       } else {
         console.error(
-          `[AI] Gagal mengekstrak teks user via Gemini (heuristik tidak cocok): ${err instanceof Error ? err.message : "Unknown error"}`
+          `[AI] Gagal mengekstrak teks user via Gemini: ${err instanceof Error ? err.message : "Unknown error"}`
         );
         return {
           status: "ai_unavailable",
@@ -449,26 +497,33 @@ async function executeTextChatPipeline(
             "Layanan asisten AI sedang tidak tersedia. Silakan gunakan formulir manual untuk mencari rekomendasi ruangan.",
         };
       }
-    } else {
-      console.error(
-        `[AI] Gagal mengekstrak teks user via Gemini: ${err instanceof Error ? err.message : "Unknown error"}`
-      );
-      return {
-        status: "ai_unavailable",
-        message:
-          "Layanan asisten AI sedang tidak tersedia. Silakan gunakan formulir manual untuk mencari rekomendasi ruangan.",
-      };
     }
   }
+  const parseMs = Math.round(performance.now() - tParseStart);
 
   if (parsed.intent === "reset") {
     const emptyDraft = createEmptyDraft();
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${parseMs}ms(${parseSource}) total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "need_more_info",
       missing: buildMissingFields(emptyDraft),
       message:
         'Baik, kriteria pencarian sudah direset. Silakan ceritakan kebutuhan ruangan baru Anda (contoh: "Rapat 20 orang besok jam 09:00 sampai 11:00").',
       draft: emptyDraft,
+    };
+  }
+
+  if (parsed.intent === "out_of_scope") {
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${parseMs}ms(${parseSource}) total=${Math.round(performance.now() - tStart)}ms`
+    );
+    return {
+      status: "need_more_info",
+      missing: buildMissingFields(existingDraft),
+      message: buildOutOfScopeMessage(input.text),
+      draft: existingDraft,
     };
   }
 
@@ -479,6 +534,9 @@ async function executeTextChatPipeline(
     parsed.startTime === null &&
     parsed.endTime === null
   ) {
+    console.info(
+      `[AI] Timing mode=text status=need_more_info parse=${parseMs}ms(${parseSource}) total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "need_more_info",
       missing: buildMissingFields(existingDraft),
@@ -723,9 +781,14 @@ async function executeTextChatPipeline(
   };
 
   // Cari kandidat ruangan kosong
+  const tDbStart = performance.now();
   const candidates = await findRoomCandidates(participantCount, reqSlots);
+  const dbMs = Math.round(performance.now() - tDbStart);
 
   if (candidates.length === 0) {
+    console.info(
+      `[AI] Timing mode=text status=no_match parse=${parseMs}ms(${parseSource}) db=${dbMs}ms total=${Math.round(performance.now() - tStart)}ms`
+    );
     return {
       status: "no_match",
       message: `Tidak ada ruangan kosong untuk ${participantCount} peserta pada ${date} pukul ${startTime}–${endTime}. Anda dapat mencoba menggeser jam/tanggal atau menyesuaikan jumlah peserta.`,
@@ -748,6 +811,7 @@ async function executeTextChatPipeline(
   const topCandidates = sorted.slice(0, MAX_RECOMMENDATIONS);
 
   // Buat penjelasan rekomendasi
+  const tExplainStart = performance.now();
   const explainInputs = topCandidates.map((c) => ({
     roomId: c.roomId,
     name: c.name,
@@ -756,7 +820,12 @@ async function executeTextChatPipeline(
   }));
 
   const explanations = await explainRooms(explainInputs);
+  const explainMs = Math.round(performance.now() - tExplainStart);
   const recommendations = buildRecommendationItems(topCandidates, explanations);
+
+  console.info(
+    `[AI] Timing mode=text status=ok parse=${parseMs}ms(${parseSource}) db=${dbMs}ms explain=${explainMs}ms total=${Math.round(performance.now() - tStart)}ms`
+  );
 
   return {
     status: "ok",
