@@ -49,10 +49,6 @@ Aturan:
    - "search": menyebut atau melengkapi kriteria ruangan.
 Balas HANYA JSON valid.`;
 
-/**
- * Menyusun prompt untuk ekstraksi teks bebas.
- * Hanya mengirim teks user, tanggal hari ini (Jakarta), dan daftar nama fasilitas.
- */
 export function buildParsePrompt(
   userText: string,
   todayDateJakarta: string,
