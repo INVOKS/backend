@@ -49,7 +49,7 @@ export interface RecommendationItem {
   reasons: string[];
   note: string;
   explanation: string;
-  explanationSource: "ai" | "template";
+  explanationSource: "ai" | "fallback";
   availabilityStatus: "available";
 }
 
@@ -210,7 +210,7 @@ function buildRecommendationItems(
       reasons: item.reasons,
       note: item.note,
       explanation: expResult?.explanation || formattedFallback,
-      explanationSource: expResult?.explanationSource || "template",
+      explanationSource: expResult?.explanationSource || "fallback",
       availabilityStatus: "available",
     };
   });
@@ -426,70 +426,46 @@ async function executeTextChatPipeline(
   const today = getTodayJakartaDateString();
   const existingDraft = normalizeDraft(input.draft);
 
-  // 0. Tangani sapaan, reset, atau pertanyaan luar cakupan secara langsung tanpa Gemini
-  const directIntent = detectDirectIntent(input.text);
-  if (directIntent === "reset") {
-    const emptyDraft = createEmptyDraft();
-    console.info(
-      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_reset) total=${Math.round(performance.now() - tStart)}ms`
-    );
-    return {
-      status: "need_more_info",
-      missing: buildMissingFields(emptyDraft),
-      message:
-        'Baik, kriteria pencarian sudah direset. Silakan ceritakan kebutuhan ruangan baru Anda (contoh: "Rapat 20 orang besok jam 09:00 sampai 11:00").',
-      draft: emptyDraft,
-    };
-  }
-  if (directIntent === "out_of_scope") {
-    console.info(
-      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_out_of_scope) total=${Math.round(performance.now() - tStart)}ms`
-    );
-    return {
-      status: "need_more_info",
-      missing: buildMissingFields(existingDraft),
-      message: buildOutOfScopeMessage(input.text),
-      draft: existingDraft,
-    };
-  }
-  if (directIntent === "greeting") {
-    console.info(
-      `[AI] Timing mode=text status=need_more_info parse=${Math.round(performance.now() - tStart)}ms(direct_greeting) total=${Math.round(performance.now() - tStart)}ms`
-    );
-    return {
-      status: "need_more_info",
-      missing: buildMissingFields(existingDraft),
-      message:
-        'Halo! Saya INVOKS AI, siap membantu mencarikan ruangan yang tersedia. Sebutkan kebutuhan Anda, misalnya: "Rapat 20 orang besok jam 09:00 sampai 11:00 butuh proyektor".',
-      draft: existingDraft,
-    };
-  }
-
-  // 1. Coba fast-path lokal untuk pola slot sederhana; panggil Gemini hanya bila perlu
+  // 1. Mode 100% Gemini-First: semua pesan teks dikirim ke Gemini terlebih dahulu;
+  // parser lokal (detectDirectIntent, tryParseUserTextFast, parseUserTextHeuristic) hanya menjadi fallback.
   const tParseStart = performance.now();
-  let parseSource = "fast_local";
-  const dbFacilityNames = await getAvailableFacilityNames().catch(() => []);
-  let parsed: ParsedRequest | null = tryParseUserTextFast(
-    input.text,
-    today,
-    dbFacilityNames
-  );
+  let parseSource: "ai" | "fallback" = "ai";
+  let parsed: ParsedRequest;
 
-  if (!parsed) {
-    parseSource = "gemini";
-    try {
-      parsed = await parseUserTextRequest(input.text);
-    } catch (err) {
-      const heuristic = parseUserTextHeuristic(input.text, today, dbFacilityNames);
+  try {
+    parsed = await parseUserTextRequest(input.text);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : "Unknown error";
+    const directIntent = detectDirectIntent(input.text);
+    if (directIntent) {
+      parseSource = "fallback";
+      console.warn(
+        `[AI] Gemini parse gagal (${errMsg}), beralih ke fallback directIntent='${directIntent}'.`
+      );
+      parsed = {
+        intent: directIntent,
+        participantCount: null,
+        date: null,
+        startTime: null,
+        endTime: null,
+        activityType: null,
+        facilities: [],
+      };
+    } else {
+      const dbFacilityNames = await getAvailableFacilityNames().catch(() => []);
+      const heuristic =
+        tryParseUserTextFast(input.text, today, dbFacilityNames) ??
+        parseUserTextHeuristic(input.text, today, dbFacilityNames);
+
       if (heuristic) {
-        parseSource = "heuristic_fallback";
+        parseSource = "fallback";
         console.warn(
-          `[AI] Gemini gagal (${hasPartialDraft(input.draft) ? "melengkapi draft" : "turn awal"}), menggunakan parser heuristik lokal.`
+          `[AI] Gemini parse gagal (${errMsg}), beralih ke fallback parser lokal (${hasPartialDraft(input.draft) ? "melengkapi draft" : "turn awal"}).`
         );
         parsed = heuristic;
       } else {
         console.error(
-          `[AI] Gagal mengekstrak teks user via Gemini: ${err instanceof Error ? err.message : "Unknown error"}`
+          `[AI] Gagal mengekstrak teks user via Gemini dan fallback lokal tidak cocok: ${errMsg}`
         );
         return {
           status: "ai_unavailable",
