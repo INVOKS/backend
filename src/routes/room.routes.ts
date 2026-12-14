@@ -37,6 +37,7 @@ router.patch(
   requireAdmin,
   roomController.unarchive
 );
+router.delete("/:id", authenticate, requireAdmin, roomController.remove);
 
 router.put(
   "/:id/facilities",

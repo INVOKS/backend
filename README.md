@@ -162,14 +162,22 @@ Seluruh endpoint berada di bawah prefix `/api` (didaftarkan di `src/app.ts`):
 | `/api/profile` | Profil pengguna & upload/ubah foto profil |
 | `/api/home` | Data beranda & item/ruangan favorit (`GET /api/home/favorites`) |
 | `/api/buildings`, `/api/facilities` | Master data gedung (`KP`, `BNI`, `Dieng`) dan fasilitas |
-| `/api/rooms` | CRUD ruangan, deskripsi & fasilitas ruangan, arsip/aktifkan kembali, ketersediaan jadwal |
+| `/api/rooms` | CRUD ruangan, deskripsi & fasilitas ruangan, arsip/aktifkan kembali, **Safe Hard Delete** (`DELETE /api/rooms/:id`), ketersediaan jadwal |
 | `/api/room-bookings` | Pembuatan booking ruangan per slot 1 jam (dengan *Idempotency-Key*), daftar, detail, pembatalan |
-| `/api/item-categories`, `/api/items`, `/api/item-units` | Katalog barang & unit fisik, status arsip/unarchive, stok & ketersediaan real-time (`totalUnits`, `availableUnits`, `borrowedNowUnits`, `availableNowUnits`). Field `description` & `specifications` barang sudah dihapus dari API sementara kolom DB dipertahankan nullable |
+| `/api/item-categories`, `/api/items`, `/api/item-units` | Katalog barang & unit fisik, status arsip/unarchive, **Safe Hard Delete** (`DELETE /api/items/:id`), stok & ketersediaan real-time (`totalUnits`, `availableUnits`, `borrowedNowUnits`, `availableNowUnits`). Field `description` & `specifications` barang sudah dihapus dari API sementara kolom DB dipertahankan nullable |
 | `/api/item-borrowings` | Peminjaman barang per unit, pengembalian, dan pembatalan |
 | `/api/notifications`, `/api/audit-logs`, `/api/system-settings` | Notifikasi, riwayat audit admin, dan pengaturan kebijakan sistem |
 | `/api/ai` (`POST /api/ai/chat`) | Asisten rekomendasi ruangan **INVOKS AI** |
 
+### Safe Hard Delete & Optimasi Latensi
+- **Safe Hard Delete (`DELETE /api/rooms/:id` & `DELETE /api/items/:id`):**
+  1. Di dalam `db.transaction`, backend memeriksa riwayat peminjaman (`room_bookings`/`room_booking_slots` untuk ruangan, atau `item_borrowing_units` untuk barang).
+  2. Jika sudah pernah dipinjam, penghapusan ditolak dengan HTTP `409` beserta pesan yang mengarahkan admin menggunakan fitur **Arsipkan**.
+  3. Jika belum ada riwayat, relasi anak (`room_facilities` atau `item_units`) dihapus terlebih dahulu, lalu data utama (`rooms` atau `items`) dihapus.
+  4. Setelah transaksi DB berhasil, foto lama di Cloudinary dibersihkan (`deleteImage`) dan aksi dicatat ke `audit_logs` (`action: "DELETE"`).
+- **Optimasi Latensi Tambah/Edit Barang & Ruangan:** validasi dilakukan secara paralel (`Promise.all`), kueri update dibuat ringkas, penghapusan foto lama Cloudinary dijalankan non-blocking setelah transaksi DB sukses, serta tanpa re-encoding gambar paksa.
+
 ### Catatan Singkat INVOKS AI (`src/modules/ai/`)
 - Mendukung mode `form` dan `text` dengan `draft` percakapan untuk *slot-filling* bertahap (`participantCount`, `date`, `startTime`, `endTime`, `activityType`, `facilities`).
-- Menggunakan *fast-path* lokal untuk sapaan, reset (`ulang`/`reset`), pertanyaan luar cakupan (misalnya rekomendasi/peminjaman barang diarahkan ke menu Peminjaman Barang tanpa menghapus `draft`), serta ekstraksi pola slot sederhana (`hari ini`/`besok`/`lusa`, jumlah peserta, rentang jam), dan memanggil Gemini API hanya untuk teks kompleks.
-- Menyertakan *timeout* + 1x *retry* error transient dengan fallback heuristik lokal, template alasan deterministik, batas kuota harian (`429`), dan proteksi *anti-prompt-injection*.
+- Menggunakan mode **Gemini-First dengan Safe Fallback**: seluruh pesan teks pengguna diproses melalui Gemini API terlebih dahulu untuk ekstraksi intent/parameter (`parseUserTextRequest`) maupun pembuatan penjelasan (`explainRooms`).
+- Apabila Gemini API gagal, *timeout*, atau tidak tersedia, sistem otomatis beralih ke deteksi intent & parser heuristik lokal serta template penjelasan deterministik, dengan tetap menjaga batas kuota harian (`429`) dan proteksi *anti-prompt-injection*.

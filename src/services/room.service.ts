@@ -4,6 +4,8 @@ import { rooms, type Room } from "../db/schema/rooms.js";
 import { buildings } from "../db/schema/buildings.js";
 import { facilities } from "../db/schema/facilities.js";
 import { roomFacilities } from "../db/schema/room-facilities.js";
+import { roomBookings } from "../db/schema/room-bookings.js";
+import { roomBookingSlots } from "../db/schema/room-booking-slots.js";
 import { AppError } from "../utils/app-error.js";
 import { escapeLikePattern } from "../utils/like.js";
 import { uploadImage, deleteImage } from "./storage.service.js";
@@ -403,6 +405,62 @@ export async function setRoomActiveStatus(
   });
 
   return after;
+}
+
+export async function deleteRoom(id: number, adminUserId?: number) {
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AppError(400, "ID ruangan tidak valid");
+  }
+
+  const currentRoom = await getRoomById(id, false);
+
+  await db.transaction(async (tx) => {
+    const [usedInBookings] = await tx
+      .select({ id: roomBookings.id })
+      .from(roomBookings)
+      .where(eq(roomBookings.roomId, id))
+      .limit(1);
+
+    const [usedInSlots] = await tx
+      .select({ id: roomBookingSlots.id })
+      .from(roomBookingSlots)
+      .where(eq(roomBookingSlots.roomId, id))
+      .limit(1);
+
+    if (usedInBookings || usedInSlots) {
+      throw new AppError(
+        409,
+        "Ruangan tidak dapat dihapus permanen karena memiliki riwayat peminjaman. Gunakan fitur arsipkan sebagai gantinya."
+      );
+    }
+
+    await tx.delete(roomFacilities).where(eq(roomFacilities.roomId, id));
+    await tx.delete(rooms).where(eq(rooms.id, id));
+  });
+
+  // Hapus foto dari Cloudinary SETELAH transaksi DB berhasil
+  if (currentRoom.imagePublicId) {
+    await deleteImage(currentRoom.imagePublicId);
+  }
+
+  void recordAuditLog({
+    actorUserId: adminUserId ?? null,
+    action: "DELETE",
+    entityType: "room",
+    entityId: String(id),
+    beforeData: {
+      name: currentRoom.name,
+      roomCode: currentRoom.roomCode,
+      buildingId: currentRoom.buildingId,
+    },
+    afterData: null,
+  });
+
+  return {
+    id: currentRoom.id,
+    name: currentRoom.name,
+    roomCode: currentRoom.roomCode,
+  };
 }
 
 export async function setRoomFacilities(

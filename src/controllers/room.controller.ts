@@ -89,6 +89,16 @@ export async function unarchive(req: Request, res: Response): Promise<void> {
   });
 }
 
+export async function remove(req: Request, res: Response): Promise<void> {
+  const id = Number(req.params.id);
+  const data = await roomService.deleteRoom(id, req.user?.id);
+
+  sendSuccess(res, {
+    message: "Ruangan berhasil dihapus permanen",
+    data,
+  });
+}
+
 export async function setFacilities(req: Request, res: Response): Promise<void> {
   const id = Number(req.params.id);
   const validated = setRoomFacilitiesSchema.parse(req.body);
